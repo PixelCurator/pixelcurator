@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def _take_pipeline(self) -> bool:
+    def _take_pipeline(self, on_busy=None) -> bool:
         """Non-blocking acquire of the global pipeline lock for this request.
         On success the lock is released by do_GET/do_POST's finally (so
         streaming endpoints hold it until the stream ends or the client
@@ -303,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
         if self._holds_pipeline:
             return True
         if not _pipeline_lock.acquire(blocking=False):
+            if on_busy:
+                on_busy()  # before replying, so the client never sees a stale state
             self._json({"ok": False, "error": "Another pipeline operation "
                         "(retrain, inbox processing, merge or rename) is already "
                         "running; try again when it has finished."}, 409)
@@ -575,8 +577,8 @@ class Handler(BaseHTTPRequestHandler):
                 action = src_stack.pop()
             except IndexError:
                 self._json({"ok": False, "error": "Nothing to " + ("undo" if is_undo else "redo")}); return
-            if action["type"] in ("rename", "merge") and not self._take_pipeline():
-                src_stack.append(action)  # busy: put the action back untouched
+            if action["type"] in ("rename", "merge") and not self._take_pipeline(
+                    on_busy=lambda: src_stack.append(action)):  # busy: put it back untouched
                 return
             tag = "undo" if is_undo else "redo"
 
