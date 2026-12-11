@@ -215,7 +215,7 @@ def reset_server_state(server_url: str) -> None:
     req = urllib.request.Request(
         f"{server_url}/api/test-reset",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Origin": server_url},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=5) as r:

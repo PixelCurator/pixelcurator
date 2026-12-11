@@ -172,7 +172,60 @@ class Handler(BaseHTTPRequestHandler):
         POST state-changing requests (reassign, retrain, commit-inbox).
         Kept as a no-op hook so the call sites stay in place."""
 
+    def _allowed_hosts(self) -> set:
+        """Host header values accepted for this server: loopback names with
+        the port the socket is actually bound to (port 0 -> kernel-picked)."""
+        port = self.server.server_address[1]
+        return {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+
+    def _guard(self) -> bool:
+        """Request guard run at the top of every do_* method. Returns True if
+        the request may proceed; otherwise it has already sent the error
+        response and the caller must return immediately.
+
+        Checks, in order:
+        1. Host must be a loopback name with the bound port (DNS-rebinding
+           defence: a rebound hostname resolves to 127.0.0.1 but keeps its
+           own Host header) -> 403.
+        2. Sec-Fetch-Site, when sent by the browser, must not be cross-site
+           or same-site (protects the work-starting GET stream endpoints
+           that the page drives via EventSource) -> 403.
+        3. Non-GET/HEAD requests must carry an Origin equal to
+           http://<allowed host>. Browsers send Origin on all such requests,
+           so the same-origin page keeps working; curl/tests must set it
+           explicitly -> 403.
+        4. A non-empty request body must be declared application/json
+           (optionally with a charset suffix) -> 415.
+
+        Rejections are logged with method, path and reason (never bodies).
+        No CORS headers are ever added."""
+        allowed = self._allowed_hosts()
+        reason = None
+        status = 403
+        if self.headers.get("Host", "") not in allowed:
+            reason = "host not allowed"
+        elif self.headers.get("Sec-Fetch-Site", "").lower() in ("cross-site", "same-site"):
+            reason = "cross-site fetch"
+        elif self.command not in ("GET", "HEAD"):
+            origin = self.headers.get("Origin")
+            if origin is None:
+                reason = "missing Origin"
+            elif origin not in {f"http://{h}" for h in allowed}:
+                reason = "cross-origin request"
+            elif self.headers.get("Content-Length", "0").strip() not in ("", "0"):
+                mime = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if mime != "application/json":
+                    reason, status = "unsupported content type", 415
+        if reason is None:
+            return True
+        sys.stderr.write(f"REJECTED {self.command} {self.path.split('?')[0]}: {reason}\n")
+        sys.stderr.flush()
+        self.send_error(status, reason)
+        return False
+
     def do_OPTIONS(self):
+        if not self._guard():
+            return
         self.send_response(204)
         self._cors()
         self.end_headers()
@@ -205,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self):
+        if not self._guard():
+            return
         path = self.path.split("?")[0]
         qs = self.path.split("?", 1)[1] if "?" in self.path else ""
         query = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
@@ -426,6 +481,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404, f"no such file: {target.name}")
 
     def do_POST(self):
+        if not self._guard():
+            return
         if self.path in ("/api/undo", "/api/redo"):
             is_undo = self.path == "/api/undo"
             src_stack = _undo_stack if is_undo else _redo_stack

@@ -46,7 +46,8 @@ def _post(url: str, body: dict) -> dict:
     data = json.dumps(body).encode()
     req = urllib.request.Request(
         url, data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json",
+                 "Origin": url.split("/api/", 1)[0]},
         method="POST",
     )
     try:
