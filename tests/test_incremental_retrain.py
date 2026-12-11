@@ -223,3 +223,24 @@ def test_backup_rotation_keeps_only_last_five(tmp_path):
     baks = sorted(tmp_path.glob("assignments.csv.*.bak"))
     assert len(baks) == retrain.BACKUP_KEEP == 5
     assert [b.read_text() for b in baks] == [f"v{i}" for i in range(3, 8)]
+
+
+def test_retrain_leaves_emptied_photos_out(tmp_path, monkeypatch):
+    log = tmp_path / "corrections.csv"
+    log.write_text("uuid,new_album,timestamp,source\nb,,t,emptied\n")
+    out = tmp_path / "assignments.csv"
+    out.write_text("uuid,album,confidence,source\n")
+    monkeypatch.setattr(retrain, "CORRECTIONS_CSV", log)
+    monkeypatch.setattr(retrain, "ASSIGN_CSV", out)
+
+    class Clf:
+        classes_ = np.array(["Garten"])
+
+        def predict(self, x):
+            return np.array(["Garten"] * len(x))
+
+        def predict_proba(self, x):
+            return np.ones((len(x), 1))
+
+    retrain.write_assignments(Clf(), np.eye(2, dtype=np.float32), ["a", "b"], {})
+    assert [line.split(",")[0] for line in out.read_text().splitlines()[1:]] == ["a"]
