@@ -202,6 +202,73 @@ def reload_state():
     return len(new_assigned)
 
 
+def reload_corrections():
+    with _lock:
+        corrections.clear()
+        corrections.update(load_corrections_from_csv(CORRECTIONS))
+
+
+def _regenerate_sheets(stale_albums=()):
+    for name in stale_albums:
+        stale = REVIEW / (_safe_fn(name) + ".html")
+        if stale.exists():
+            stale.unlink()
+    subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
+                   capture_output=True, timeout=120)
+
+
+def _merge_map(source: str, target: str) -> dict:
+    return {source: target, source + "-unsure": target + "-unsure"}
+
+
+def merge_albums(source: str, target: str) -> dict:
+    """Move `source` (and `source-unsure`) into `target`. Returns the undo
+    data: exactly which assignment uuids and correction rows changed, so an
+    undo cannot touch photos that were in `target` before the merge."""
+    name_map = _merge_map(source, target)
+    uuids = _remap_albums(ASSIGN, "album", name_map)
+
+    def mutate(rows):
+        changed = []
+        for i, r in enumerate(rows):
+            if r["new_album"] in name_map:
+                r["new_album"] = name_map[r["new_album"]]
+                changed.append(i)
+        return changed
+    # corrections.csv is append-only and every rewrite keeps row order, so row
+    # numbers stay valid until the undo.
+    rows = _rewrite_csv(CORRECTIONS, mutate)
+    reload_state()
+    reload_corrections()
+    _regenerate_sheets(name_map)
+    return {"source": source, "target": target,
+            "affected_uuids": uuids, "correction_rows": rows}
+
+
+def unmerge_albums(data: dict):
+    inverse = {v: k for k, v in _merge_map(data["source"], data["target"]).items()}
+    _remap_albums(ASSIGN, "album", inverse, set(data["affected_uuids"]))
+    indices = set(data["correction_rows"])
+
+    def mutate(rows):
+        for i, r in enumerate(rows):
+            if i in indices and r["new_album"] in inverse:
+                r["new_album"] = inverse[r["new_album"]]
+    _rewrite_csv(CORRECTIONS, mutate)
+    reload_state()
+    reload_corrections()
+    _regenerate_sheets()
+
+
+def _merge_entry(data: dict, prefix: str = "") -> dict:
+    return {
+        "type": "merge",
+        "desc": (f"{prefix}Merged '{data['source']}' → '{data['target']}' "
+                 f"({len(data['affected_uuids'])} photos)"),
+        "data": data,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         """No CORS headers: the review UI is served by this server itself, so
@@ -627,44 +694,20 @@ class Handler(BaseHTTPRequestHandler):
                 dst_stack.append({
                     "type": "rename",
                     "desc": ("↩ " if is_undo else "↪ ") + action["desc"],
-                    "data": {"old_name": rev_new, "new_name": rev_old},
+                    "data": action["data"],
                 })
                 self._json({"ok": True, "type": "rename", "map": name_map}); return
 
             elif action["type"] == "merge":
+                data = action["data"]
                 if is_undo:
-                    source = action["data"]["source"]
-                    target = action["data"]["target"]
-                    affected = set(action["data"]["affected_uuids"])
-                    name_map_rev = {target: source, target + "-unsure": source + "-unsure"}
-                    _remap_albums(ASSIGN, "album", name_map_rev, affected)
-                    _remap_albums(CORRECTIONS, "new_album", name_map_rev, affected)
-                    with _lock:
-                        for uid in list(assigned):
-                            if uid in affected and assigned[uid] in name_map_rev:
-                                assigned[uid] = name_map_rev[assigned[uid]]
-                        for uid in list(corrections):
-                            if uid in affected and corrections[uid] in name_map_rev:
-                                corrections[uid] = name_map_rev[corrections[uid]]
-                    subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
-                    dst_stack.append({
-                        "type": "merge",
-                        "desc": "↪ " + action["desc"],
-                        "data": action["data"],
-                    })
-                    self._json({"ok": True, "type": "merge_undo", "restored": len(affected)}); return
-                else:
-                    source = action["data"]["source"]
-                    target = action["data"]["target"]
-                    name_map = {source: target, source + "-unsure": target + "-unsure"}
-                    _remap_albums(ASSIGN, "album", name_map)
-                    subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
-                    dst_stack.append({
-                        "type": "merge",
-                        "desc": "↩ " + action["desc"],
-                        "data": action["data"],
-                    })
-                    self._json({"ok": True, "type": "merge_redo"}); return
+                    unmerge_albums(data)
+                    dst_stack.append(_merge_entry(data, "↩ "))
+                    self._json({"ok": True, "type": "merge_undo",
+                                "restored": len(data["affected_uuids"])}); return
+                dst_stack.append(_merge_entry(
+                    merge_albums(data["source"], data["target"]), "↪ "))
+                self._json({"ok": True, "type": "merge_redo"}); return
 
             self._json({"ok": False, "error": f"Unknown action type: {action['type']}"}); return
 
@@ -737,31 +780,11 @@ class Handler(BaseHTTPRequestHandler):
             target = body.get("target", "").strip()
             if not source or not target or source == target:
                 self._json({"error": "source and target required and must differ"}, 400); return
-            # Map source → target, source-unsure → target-unsure
-            name_map = {source: target, source + "-unsure": target + "-unsure"}
-            # Rewrite assignments.csv; the affected uuids are the rows changed
-            affected_uuids = _remap_albums(ASSIGN, "album", name_map)
-            merged = len(affected_uuids)
-            _undo_stack.append({
-                "type": "merge",
-                "desc": f"Merged '{source}' → '{target}' ({len(affected_uuids)} photos)",
-                "data": {"source": source, "target": target, "affected_uuids": affected_uuids},
-            })
+            data = merge_albums(source, target)
+            _undo_stack.append(_merge_entry(data))
             _redo_stack.clear()
-            _remap_albums(CORRECTIONS, "new_album", name_map)
-            # Update in-memory state
-            with _lock:
-                for uid in list(assigned):
-                    if assigned[uid] in name_map: assigned[uid] = name_map[assigned[uid]]
-                for uid in list(corrections):
-                    if corrections[uid] in name_map: corrections[uid] = name_map[corrections[uid]]
-            # Remove source HTML files
-            for src in name_map:
-                stale = REVIEW / (_safe_fn(src) + ".html")
-                if stale.exists(): stale.unlink()
-            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                           capture_output=True, timeout=120)
-            self._json({"ok": True, "merged": merged, "map": name_map}); return
+            self._json({"ok": True, "merged": len(data["affected_uuids"]),
+                        "map": _merge_map(source, target)}); return
 
         if self.path == "/api/rename-album":
             body = self._read_body()
@@ -775,24 +798,12 @@ class Handler(BaseHTTPRequestHandler):
             existing_lower = {a.lower(): a for a in all_albums()}
             canonical = existing_lower.get(new_name.lower())
             if canonical and canonical.lower() != old_name.lower():
-                # Silently redirect: rename becomes a merge into the canonical album
-                body2 = {"source": old_name, "target": canonical}
-                # Inline merge logic (reuse same block via adjusted body)
-                source, target = old_name, canonical
-                name_map2 = {source: target, source + "-unsure": target + "-unsure"}
-                merged2 = len(_remap_albums(ASSIGN, "album", name_map2))
-                _remap_albums(CORRECTIONS, "new_album", name_map2)
-                with _lock:
-                    for uid in list(assigned):
-                        if assigned[uid] in name_map2: assigned[uid] = name_map2[assigned[uid]]
-                    for uid in list(corrections):
-                        if corrections[uid] in name_map2: corrections[uid] = name_map2[corrections[uid]]
-                for src in name_map2:
-                    stale = REVIEW / (_safe_fn(src) + ".html")
-                    if stale.exists(): stale.unlink()
-                subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                               capture_output=True, timeout=120)
-                self._json({"ok": True, "action": "merged", "target": canonical, "merged": merged2}); return
+                # Renaming onto an existing album is a merge, with the same undo.
+                data = merge_albums(old_name, canonical)
+                _undo_stack.append(_merge_entry(data))
+                _redo_stack.clear()
+                self._json({"ok": True, "action": "merged", "target": canonical,
+                            "merged": len(data["affected_uuids"])}); return
             # Record undo BEFORE applying the rename
             _undo_stack.append({
                 "type": "rename",
