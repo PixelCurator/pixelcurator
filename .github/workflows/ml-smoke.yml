@@ -1,6 +1,15 @@
 # Exercises the real ML inference path (CLIP via open_clip/torch/torchvision,
-# NSFW detection via nudenet/onnxruntime) with the exact pinned wheels in
-# requirements.txt. See issue #28.
+# NSFW detection via nudenet/onnxruntime) against the hash-locked dependency
+# set in requirements-ml-smoke.txt. See issue #28.
+#
+# requirements.txt only carries `>=` floors, so it is NOT a pin. The exact
+# versions (and sha256 hashes) live in requirements-ml-smoke.txt, compiled for
+# THIS job's platform (ubuntu-latest = linux x86_64, CPython 3.12) from
+# requirements-ml-smoke.in (-r requirements.txt + pytest) and installed with
+# `pip --require-hashes`. Regenerate after changing requirements.txt:
+#   uv pip compile requirements-ml-smoke.in --python-platform x86_64-manylinux_2_28 \
+#     --python-version 3.12 --generate-hashes -o requirements-ml-smoke.txt
+# The lock is Linux-only by design; it is not meant for the macOS dev machine.
 #
 # tests.yml deliberately never imports torch/torchvision/numpy/onnxruntime --
 # its own header comment says so. That means a Dependabot bump to any of
@@ -36,6 +45,8 @@ on:
     branches: [ main ]
     paths:
       - 'requirements.txt'
+      - 'requirements-ml-smoke.in'
+      - 'requirements-ml-smoke.txt'
       - '01_embed.py'
       - '02_nsfw.py'
       - '03_classify_cluster.py'
@@ -45,6 +56,8 @@ on:
     branches: [ main ]
     paths:
       - 'requirements.txt'
+      - 'requirements-ml-smoke.in'
+      - 'requirements-ml-smoke.txt'
       - '01_embed.py'
       - '02_nsfw.py'
       - '03_classify_cluster.py'
@@ -77,7 +90,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: requirements-ml-smoke.txt
 
       # CLIP ViT-B-32 "openai" weights (~350MB) land in ~/.cache/huggingface
       # via open_clip's HF Hub download path. The -quickgelu model config
@@ -90,10 +103,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
-          key: ml-smoke-clip-vitb32-quickgelu-openai-${{ hashFiles('requirements.txt') }}
+          key: ml-smoke-clip-vitb32-quickgelu-openai-${{ hashFiles('requirements-ml-smoke.txt') }}
 
-      - name: Install dependencies
-        run: python -m pip install --upgrade pip pytest -r requirements.txt
+      - name: Install dependencies (hash-locked)
+        run: python -m pip install --require-hashes -r requirements-ml-smoke.txt
 
       - name: Run ML smoke tests
         run: python -m pytest tests/test_ml_smoke.py -v

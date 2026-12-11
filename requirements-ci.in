@@ -1,0 +1,5 @@
+# Direct dependencies of the CI test + lint job (.github/workflows/tests.yml).
+# Compiled to requirements-ci.txt (hashed) — do not edit the .txt by hand.
+pytest
+numpy
+ruff

@@ -1,0 +1,5 @@
+# Input for requirements-ml-smoke.txt (hashed lock of the full ML set used by
+# .github/workflows/ml-smoke.yml). The floors live in requirements.txt; pytest
+# is the test runner for the smoke job.
+-r requirements.txt
+pytest
