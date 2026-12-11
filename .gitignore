@@ -16,6 +16,7 @@ metadata/*.bak
 metadata/inventory.csv
 metadata/nsfw_scores.csv
 metadata/persons_per_photo.json
+metadata/persons_config.json
 metadata/assignments.csv
 metadata/multi_assignments.csv
 metadata/cluster_meta.json
