@@ -43,6 +43,7 @@ import open_clip
 
 import config
 import model_tag
+import nsfw_labels
 
 ROOT = config.pixel_root()
 EMB_PATH = ROOT / "embeddings" / "clip_vitb32.npy"
@@ -258,16 +259,9 @@ for i, uid in enumerate(uuids):
         memberships[uid].append(("Family & Friends", "face", 1.0))
 
     # NSFW
-    if nlabel == "explicit":
-        if nconf >= CONF_MAIN:
-            memberships[uid].append(("Pornografie", "nsfw", nconf))
-        elif nconf >= CONF_UNSURE:
-            memberships[uid].append(("Pornografie-unsure", "nsfw", nconf))
-    elif nlabel == "nude":
-        if nconf >= CONF_MAIN:
-            memberships[uid].append(("Nacktheit", "nsfw", nconf))
-        elif nconf >= CONF_UNSURE:
-            memberships[uid].append(("Nacktheit-unsure", "nsfw", nconf))
+    nsfw_album = nsfw_labels.album_for(nlabel, nconf, CONF_MAIN, CONF_UNSURE)
+    if nsfw_album:
+        memberships[uid].append((nsfw_album, "nsfw", nconf))
 
     # CLIP topical (only if no strong NSFW)
     p = float(top_p[i])

@@ -16,6 +16,7 @@ import time
 from nudenet import NudeDetector
 
 import config
+import nsfw_labels
 
 ROOT = config.pixel_root()
 CSV_IN = ROOT / "metadata" / "inventory.csv"
@@ -32,20 +33,6 @@ logging.basicConfig(
     handlers=[logging.FileHandler(LOG_PATH, mode="a"), logging.StreamHandler(sys.stdout)],
 )
 log = logging.getLogger("nsfw")
-
-# NudeNet class semantics
-# "explicit" classes — sexual / genitalia / anus exposed
-EXPLICIT = {
-    "FEMALE_GENITALIA_EXPOSED",
-    "MALE_GENITALIA_EXPOSED",
-    "ANUS_EXPOSED",
-    "BUTTOCKS_EXPOSED",  # debatable — keep explicit
-}
-# "nude" classes — non-genital nudity
-NUDE = {
-    "FEMALE_BREAST_EXPOSED",
-    "MALE_BREAST_EXPOSED",  # usually shirtless men — debatable, but let's see
-}
 
 log.info("Loading NudeDetector...")
 t0 = time.time()
@@ -80,25 +67,11 @@ for i, row in enumerate(todo):
         # Quick filter: tiny thumbnails (<100px) often fail or are useless for NSFW
         path = row["derivative_path"]
         detections = detector.detect(path)
-        explicit_max = 0.0
-        nude_max = 0.0
-        detected_strs = []
-        for det in detections:
-            cls = det.get("class", "")
-            sc = float(det.get("score", 0.0))
-            if sc >= 0.3:
-                detected_strs.append(f"{cls}:{sc:.2f}")
-            if cls in EXPLICIT and sc > explicit_max:
-                explicit_max = sc
-            elif cls in NUDE and sc > nude_max:
-                nude_max = sc
-
-        if explicit_max >= nude_max and explicit_max > 0:
-            label, conf = "explicit", explicit_max
-        elif nude_max > 0:
-            label, conf = "nude", nude_max
-        else:
-            label, conf = "safe", 0.0
+        detected_strs = [
+            f"{d.get('class', '')}:{float(d.get('score', 0.0)):.2f}"
+            for d in detections if float(d.get("score", 0.0)) >= 0.3
+        ]
+        label, conf, explicit_max, nude_max = nsfw_labels.classify(detections)
 
         w.writerow([row["uuid"], label, f"{conf:.4f}", f"{explicit_max:.4f}", f"{nude_max:.4f}", ",".join(detected_strs)])
     except Exception as e:

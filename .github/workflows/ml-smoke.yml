@@ -52,6 +52,7 @@ on:
       - '03_classify_cluster.py'
       - 'config.py'
       - 'model_tag.py'
+      - 'nsfw_labels.py'
       - 'tests/test_ml_smoke.py'
       - '.github/workflows/ml-smoke.yml'
   pull_request:
@@ -65,6 +66,7 @@ on:
       - '03_classify_cluster.py'
       - 'config.py'
       - 'model_tag.py'
+      - 'nsfw_labels.py'
       - 'tests/test_ml_smoke.py'
       - '.github/workflows/ml-smoke.yml'
   schedule:
