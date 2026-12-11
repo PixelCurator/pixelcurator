@@ -33,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
+import atomic_io
 import corrections_log
 
 ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
@@ -206,7 +207,7 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
     backup.write_bytes(ASSIGN_CSV.read_bytes())
     log.info(f"  Backup → {backup.name}")
 
-    with ASSIGN_CSV.open("w", newline="") as f:
+    with atomic_io.atomic_write(ASSIGN_CSV, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["uuid", "album", "confidence", "source"])
         for row in rows:
@@ -278,8 +279,9 @@ def main():
             "timestamp": _dt.datetime.now(_dt.UTC).isoformat(),
             "corrections_count": len(corrections),
         }
-        (ROOT / "metadata" / "last_retrain.json").write_text(
-            json.dumps(checkpoint, indent=2)
+        atomic_io.atomic_write_text(
+            ROOT / "metadata" / "last_retrain.json",
+            json.dumps(checkpoint, indent=2),
         )
         log.info(f"  Checkpoint saved ({len(corrections)} corrections used)")
 

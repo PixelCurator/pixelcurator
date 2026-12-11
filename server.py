@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+import atomic_io
 import corrections_log
 
 ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
@@ -95,8 +96,14 @@ uuids_emb = json.loads(IDX.read_text())
 uuid_to_idx = {u: i for i, u in enumerate(uuids_emb)}
 print(f"  {emb.shape} loaded", flush=True)
 
+# Guards corrections.csv / assignments.csv: appends AND whole-file rewrites
+# take it. Not re-entrant: never call apply_correction/_rewrite_csv while
+# already holding it (no call path nests it).
 _lock = threading.Lock()
-_retrain_running = False
+# One work-starting pipeline operation at a time (retrain, inbox detect /
+# process, merge, rename, empty-trash, undo/redo of merge+rename): each
+# rewrites assignments.csv and/or inbox.csv. Taken non-blocking; busy -> 409.
+_pipeline_lock = threading.Lock()
 _undo_stack = deque(maxlen=1)
 _redo_stack = deque(maxlen=1)
 
@@ -142,6 +149,37 @@ def apply_correction(uid: str, album: str, source: str = "manual") -> str:
             csv.writer(f).writerow([uid, album, dt.datetime.now(dt.UTC).isoformat(), source])
         corrections[uid] = album
     return prev
+
+
+def _rewrite_csv(path: Path, mutate):
+    """Read `path`, let `mutate(rows)` edit the DictReader rows in place, and
+    atomically write the result back -- all under _lock, so a concurrent
+    apply_correction append cannot be lost between the read and the rename.
+    Returns whatever `mutate` returns."""
+    with _lock:
+        with path.open() as f:
+            reader = csv.DictReader(f)
+            fields = reader.fieldnames
+            rows = list(reader)
+        result = mutate(rows)
+        with atomic_io.atomic_write(path, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(rows)
+    return result
+
+
+def _remap_albums(path: Path, col: str, name_map: dict, only_uuids=None) -> list:
+    """Rename albums in column `col` of `path` via name_map (optionally only
+    for `only_uuids`). Returns the uuids of the rows that changed."""
+    def mutate(rows):
+        changed = []
+        for r in rows:
+            if r[col] in name_map and (only_uuids is None or r["uuid"] in only_uuids):
+                r[col] = name_map[r[col]]
+                changed.append(r["uuid"])
+        return changed
+    return _rewrite_csv(path, mutate)
 
 
 def _safe_fn(name: str) -> str:
@@ -257,9 +295,49 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _take_pipeline(self, on_busy=None) -> bool:
+        """Non-blocking acquire of the global pipeline lock for this request.
+        On success the lock is released by do_GET/do_POST's finally (so
+        streaming endpoints hold it until the stream ends or the client
+        disconnects). On failure answers 409 JSON and returns False."""
+        if self._holds_pipeline:
+            return True
+        if not _pipeline_lock.acquire(blocking=False):
+            if on_busy:
+                on_busy()  # before replying, so the client never sees a stale state
+            self._json({"ok": False, "error": "Another pipeline operation "
+                        "(retrain, inbox processing, merge or rename) is already "
+                        "running; try again when it has finished."}, 409)
+            return False
+        self._holds_pipeline = True
+        return True
+
+    def _run_guarded(self, handler):
+        self._holds_pipeline = False
+        self._child = None
+        try:
+            handler()
+        finally:
+            # A disconnected client must not leave a running child behind
+            # while the lock is released: drain it, then wait for it.
+            child = self._child
+            if child is not None and child.poll() is None:
+                try:
+                    for _ in child.stdout:
+                        pass
+                except Exception:
+                    pass
+                child.wait()
+            if self._holds_pipeline:
+                self._holds_pipeline = False
+                _pipeline_lock.release()
+
     def do_GET(self):
         if not self._guard():
             return
+        self._run_guarded(self._do_GET)
+
+    def _do_GET(self):
         path = self.path.split("?")[0]
         qs = self.path.split("?", 1)[1] if "?" in self.path else ""
         query = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
@@ -328,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/inbox-detect-stream", "/api/inbox-process-stream"):
             mode = "--detect" if path == "/api/inbox-detect-stream" else "--process"
             cmd = [sys.executable, str(ROOT / "07_incremental.py"), mode]
+            if not self._take_pipeline():
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -335,8 +415,9 @@ class Handler(BaseHTTPRequestHandler):
             self._cors()
             self.end_headers()
             try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, bufsize=1)
+                proc = self._child = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, bufsize=1)
                 count = 0
                 for line in proc.stdout:
                     line = line.rstrip()
@@ -385,13 +466,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/retrain-stream":
-            global _retrain_running
-            if _retrain_running:
-                self.send_response(409)
-                self.send_header("Content-Type", "text/plain")
-                self._cors()
-                self.end_headers()
-                self.wfile.write(b"Retrain already in progress")
+            if not self._take_pipeline():
                 return
             regen = query.get("regen", "1") != "0"
             cmd = [sys.executable, str(ROOT / "06_retrain.py")]
@@ -403,9 +478,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self._cors()
             self.end_headers()
-            _retrain_running = True
             try:
-                proc = subprocess.Popen(
+                proc = self._child = subprocess.Popen(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, bufsize=1
                 )
@@ -432,8 +506,6 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 except Exception:
                     pass
-            finally:
-                _retrain_running = False
             return
 
         # Images
@@ -480,8 +552,19 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, f"no such file: {target.name}")
 
+    # POST endpoints that start work rewriting assignments.csv / inbox.csv.
+    # Undo/redo of a merge or rename takes the pipeline lock inside the
+    # handler (the action type is only known after the pop).
+    _PIPELINE_POSTS = ("/api/retrain", "/api/merge-album", "/api/rename-album",
+                       "/api/empty-thrash")
+
     def do_POST(self):
         if not self._guard():
+            return
+        self._run_guarded(self._do_POST)
+
+    def _do_POST(self):
+        if self.path in self._PIPELINE_POSTS and not self._take_pipeline():
             return
         if self.path in ("/api/undo", "/api/redo"):
             is_undo = self.path == "/api/undo"
@@ -494,6 +577,9 @@ class Handler(BaseHTTPRequestHandler):
                 action = src_stack.pop()
             except IndexError:
                 self._json({"ok": False, "error": "Nothing to " + ("undo" if is_undo else "redo")}); return
+            if action["type"] in ("rename", "merge") and not self._take_pipeline(
+                    on_busy=lambda: src_stack.append(action)):  # busy: put it back untouched
+                return
             tag = "undo" if is_undo else "redo"
 
             if action["type"] == "reassign":
@@ -526,18 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                 name_map = {rev_old: rev_new}
                 if not rev_old.endswith("-unsure"):
                     name_map[rev_old + "-unsure"] = rev_new + "-unsure"
-                with ASSIGN.open() as f:
-                    reader = csv.DictReader(f); fields = reader.fieldnames; rows = list(reader)
-                for r in rows:
-                    if r["album"] in name_map: r["album"] = name_map[r["album"]]
-                with ASSIGN.open("w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
-                with CORRECTIONS.open() as f:
-                    cr = csv.DictReader(f); cf = cr.fieldnames; crows = list(cr)
-                for r in crows:
-                    if r["new_album"] in name_map: r["new_album"] = name_map[r["new_album"]]
-                with CORRECTIONS.open("w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=cf); w.writeheader(); w.writerows(crows)
+                _remap_albums(ASSIGN, "album", name_map)
+                _remap_albums(CORRECTIONS, "new_album", name_map)
                 with _lock:
                     for uid in list(assigned):
                         if assigned[uid] in name_map: assigned[uid] = name_map[assigned[uid]]
@@ -560,20 +636,8 @@ class Handler(BaseHTTPRequestHandler):
                     target = action["data"]["target"]
                     affected = set(action["data"]["affected_uuids"])
                     name_map_rev = {target: source, target + "-unsure": source + "-unsure"}
-                    with ASSIGN.open() as f:
-                        reader = csv.DictReader(f); fields = reader.fieldnames; rows = list(reader)
-                    for r in rows:
-                        if r["uuid"] in affected and r["album"] in name_map_rev:
-                            r["album"] = name_map_rev[r["album"]]
-                    with ASSIGN.open("w", newline="") as f:
-                        w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
-                    with CORRECTIONS.open() as f:
-                        cr = csv.DictReader(f); cf = cr.fieldnames; crows = list(cr)
-                    for r in crows:
-                        if r["uuid"] in affected and r["new_album"] in name_map_rev:
-                            r["new_album"] = name_map_rev[r["new_album"]]
-                    with CORRECTIONS.open("w", newline="") as f:
-                        w = csv.DictWriter(f, fieldnames=cf); w.writeheader(); w.writerows(crows)
+                    _remap_albums(ASSIGN, "album", name_map_rev, affected)
+                    _remap_albums(CORRECTIONS, "new_album", name_map_rev, affected)
                     with _lock:
                         for uid in list(assigned):
                             if uid in affected and assigned[uid] in name_map_rev:
@@ -592,12 +656,7 @@ class Handler(BaseHTTPRequestHandler):
                     source = action["data"]["source"]
                     target = action["data"]["target"]
                     name_map = {source: target, source + "-unsure": target + "-unsure"}
-                    with ASSIGN.open() as f:
-                        reader = csv.DictReader(f); fields = reader.fieldnames; rows = list(reader)
-                    for r in rows:
-                        if r["album"] in name_map: r["album"] = name_map[r["album"]]
-                    with ASSIGN.open("w", newline="") as f:
-                        w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
+                    _remap_albums(ASSIGN, "album", name_map)
                     subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], capture_output=True, timeout=120)
                     dst_stack.append({
                         "type": "merge",
@@ -679,33 +738,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "source and target required and must differ"}, 400); return
             # Map source → target, source-unsure → target-unsure
             name_map = {source: target, source + "-unsure": target + "-unsure"}
-            # Rewrite assignments.csv
-            with ASSIGN.open() as f:
-                reader = csv.DictReader(f); fields = reader.fieldnames; rows = list(reader)
-            merged = 0
-            # Identify affected UUIDs BEFORE replacement
-            affected_uuids = []
-            for r in rows:
-                if r["album"] in name_map:
-                    affected_uuids.append(r["uuid"])
-                    r["album"] = name_map[r["album"]]; merged += 1
-            # Record undo BEFORE writing CSV
+            # Rewrite assignments.csv; the affected uuids are the rows changed
+            affected_uuids = _remap_albums(ASSIGN, "album", name_map)
+            merged = len(affected_uuids)
             _undo_stack.append({
                 "type": "merge",
                 "desc": f"Merged '{source}' → '{target}' ({len(affected_uuids)} photos)",
                 "data": {"source": source, "target": target, "affected_uuids": affected_uuids},
             })
             _redo_stack.clear()
-            with ASSIGN.open("w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
-            # Rewrite corrections.csv
-            with CORRECTIONS.open() as f:
-                cr = csv.DictReader(f); cfields = cr.fieldnames; crows = list(cr)
-            for r in crows:
-                if r["new_album"] in name_map:
-                    r["new_album"] = name_map[r["new_album"]]
-            with CORRECTIONS.open("w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=cfields); w.writeheader(); w.writerows(crows)
+            _remap_albums(CORRECTIONS, "new_album", name_map)
             # Update in-memory state
             with _lock:
                 for uid in list(assigned):
@@ -737,19 +779,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Inline merge logic (reuse same block via adjusted body)
                 source, target = old_name, canonical
                 name_map2 = {source: target, source + "-unsure": target + "-unsure"}
-                with ASSIGN.open() as f:
-                    reader = csv.DictReader(f); fields2 = reader.fieldnames; rows2 = list(reader)
-                merged2 = 0
-                for r in rows2:
-                    if r["album"] in name_map2: r["album"] = name_map2[r["album"]]; merged2 += 1
-                with ASSIGN.open("w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=fields2); w.writeheader(); w.writerows(rows2)
-                with CORRECTIONS.open() as f:
-                    cr2 = csv.DictReader(f); cfields2 = cr2.fieldnames; crows2 = list(cr2)
-                for r in crows2:
-                    if r["new_album"] in name_map2: r["new_album"] = name_map2[r["new_album"]]
-                with CORRECTIONS.open("w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=cfields2); w.writeheader(); w.writerows(crows2)
+                merged2 = len(_remap_albums(ASSIGN, "album", name_map2))
+                _remap_albums(CORRECTIONS, "new_album", name_map2)
                 with _lock:
                     for uid in list(assigned):
                         if assigned[uid] in name_map2: assigned[uid] = name_map2[assigned[uid]]
@@ -773,22 +804,8 @@ class Handler(BaseHTTPRequestHandler):
             if not old_name.endswith("-unsure"):
                 name_map[old_name + "-unsure"] = new_name + "-unsure"
             # Rewrite assignments.csv
-            with ASSIGN.open() as f:
-                reader = csv.DictReader(f); fields = reader.fieldnames; rows = list(reader)
-            renamed = 0
-            for r in rows:
-                if r["album"] in name_map:
-                    r["album"] = name_map[r["album"]]; renamed += 1
-            with ASSIGN.open("w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(rows)
-            # Rewrite corrections.csv
-            with CORRECTIONS.open() as f:
-                cr = csv.DictReader(f); cfields = cr.fieldnames; crows = list(cr)
-            for r in crows:
-                if r["new_album"] in name_map:
-                    r["new_album"] = name_map[r["new_album"]]
-            with CORRECTIONS.open("w", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=cfields); w.writeheader(); w.writerows(crows)
+            renamed = len(_remap_albums(ASSIGN, "album", name_map))
+            _remap_albums(CORRECTIONS, "new_album", name_map)
             # Update in-memory state
             with _lock:
                 for uid in list(assigned):
@@ -847,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
                     all_rows = list(rdr)
                 trashed_inbox_rows = [r for r in all_rows if r.get("uuid") in thrash_set]
                 remaining = [r for r in all_rows if r.get("uuid") not in thrash_set]
-                with inbox_path.open("w", newline="") as f:
+                with atomic_io.atomic_write(inbox_path, "w", newline="") as f:
                     w = csv.DictWriter(f, fieldnames=fields)
                     w.writeheader()
                     w.writerows(remaining)

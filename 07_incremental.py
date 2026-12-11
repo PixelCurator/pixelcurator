@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
+import atomic_io
 import corrections_log
 import model_tag
 
@@ -50,6 +51,15 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 log = logging.getLogger("incremental")
+
+
+def _check_aligned(emb, uuids) -> None:
+    """Refuse to continue on a misaligned embeddings/index pair."""
+    try:
+        atomic_io.check_index_aligned(len(emb), len(uuids), str(EMB_NPY))
+    except atomic_io.MisalignedEmbeddings as e:
+        log.error(str(e))
+        sys.exit(3)
 
 # ── detect helper (runs in osxphotos venv) ────────────────────────────────────
 
@@ -228,15 +238,18 @@ def run_process(regen: bool = True):
         log.info("  Appending to embeddings…")
         old_emb = np.load(EMB_NPY)
         old_uuids = json.loads(EMB_IDX.read_text())
+        _check_aligned(old_emb, old_uuids)
         combined_emb = np.vstack([old_emb, new_emb_arr])
         combined_uuids = old_uuids + new_uuids
-        np.save(EMB_NPY, combined_emb)
-        EMB_IDX.write_text(json.dumps(combined_uuids))
+        with atomic_io.atomic_write(EMB_NPY) as f:
+            np.save(f, combined_emb)
+        atomic_io.atomic_write_text(EMB_IDX, json.dumps(combined_uuids))
         model_tag.write_tag(EMB_NPY)
         log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
     else:
         combined_emb = np.load(EMB_NPY)
         combined_uuids = json.loads(EMB_IDX.read_text())
+        _check_aligned(combined_emb, combined_uuids)
 
     # Train classifier + classify ML photos (only if ML photos were embedded)
     preds: list = []
@@ -346,14 +359,15 @@ def run_process(regen: bool = True):
     thrash_uuids = {r["uuid"] for r in thrash_rows}
     if thrash_uuids:
         remaining = [r for r in inbox_rows if r["uuid"] in thrash_uuids]
-        with INBOX_CSV.open("w", newline="") as f:
+        with atomic_io.atomic_write(INBOX_CSV, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["uuid","original_filename","date",
                                                "derivative_path","has_local_derivative"])
             w.writeheader()
             w.writerows(remaining)
         log.info(f"  inbox.csv: kept {len(remaining)} trashed photo(s), cleared the rest")
     else:
-        INBOX_CSV.write_text("uuid,original_filename,date,derivative_path,has_local_derivative\n")
+        atomic_io.atomic_write_text(
+            INBOX_CSV, "uuid,original_filename,date,derivative_path,has_local_derivative\n")
         log.info("  inbox.csv cleared")
 
     # Regenerate contact sheets (skip in test mode via --no-regen)
