@@ -22,6 +22,7 @@ import torch
 import open_clip
 from PIL import Image
 
+import atomic_io
 import model_tag
 
 ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
@@ -85,6 +86,11 @@ if EMB_PATH.exists() and IDX_PATH.exists():
     existing_idx = json.loads(IDX_PATH.read_text())
     done_uuids = set(existing_idx)
     existing_emb = np.load(EMB_PATH)
+    try:
+        atomic_io.check_index_aligned(len(existing_emb), len(existing_idx), str(EMB_PATH))
+    except atomic_io.MisalignedEmbeddings as e:
+        log.error(str(e))
+        sys.exit(3)
     log.info(f"  resume: {len(done_uuids)} already embedded")
 
 # Filter
@@ -119,8 +125,9 @@ def persist():
     if not collected_emb:
         return
     arr = np.concatenate(collected_emb, axis=0)
-    np.save(EMB_PATH, arr)
-    IDX_PATH.write_text(json.dumps(collected_uuids))
+    with atomic_io.atomic_write(EMB_PATH) as f:
+        np.save(f, arr)
+    atomic_io.atomic_write_text(IDX_PATH, json.dumps(collected_uuids))
     model_tag.write_tag(EMB_PATH)
 
 
