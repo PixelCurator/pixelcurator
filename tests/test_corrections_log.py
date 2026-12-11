@@ -18,7 +18,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 import corrections_log
 from .conftest import REPO_ROOT, TEST_UUIDS, make_pixel_root

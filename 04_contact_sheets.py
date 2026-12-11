@@ -13,11 +13,9 @@ import html
 import json
 import logging
 import os
-import random
 import sys
 from collections import defaultdict
 from pathlib import Path
-from urllib.parse import quote
 
 import corrections_log
 
@@ -1043,13 +1041,13 @@ async function runInboxPhase(phase) {{
 # Inline inbox grid — directly below inbox-bar, visually connected
 if inbox_rows:
     _ibox_ps = 48
-    parts.append(f"""
+    parts.append("""
 <style>
-  #inbox-grid .cell.inbox-selected {{ outline:3px solid #7ac; }}
-  .inbox-chk {{ position:absolute;top:4px;left:4px;width:18px;height:18px;background:rgba(0,0,0,0.55);border:2px solid #777;border-radius:3px;cursor:pointer;display:none;z-index:5;box-sizing:border-box }}
-  #inbox-grid .cell:hover .inbox-chk {{ display:block }}
-  #inbox-grid .cell.inbox-selected .inbox-chk {{ display:block;background:#7ac;border-color:#7ac }}
-  #inbox-grid .cell.inbox-selected .inbox-chk::after {{ content:'✓';color:#000;font-size:11px;font-weight:700;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) }}
+  #inbox-grid .cell.inbox-selected { outline:3px solid #7ac; }
+  .inbox-chk { position:absolute;top:4px;left:4px;width:18px;height:18px;background:rgba(0,0,0,0.55);border:2px solid #777;border-radius:3px;cursor:pointer;display:none;z-index:5;box-sizing:border-box }
+  #inbox-grid .cell:hover .inbox-chk { display:block }
+  #inbox-grid .cell.inbox-selected .inbox-chk { display:block;background:#7ac;border-color:#7ac }
+  #inbox-grid .cell.inbox-selected .inbox-chk::after { content:'✓';color:#000;font-size:11px;font-weight:700;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) }
 </style>
 <div id="inbox-section" style="margin:-1px 0 12px;padding:10px 16px 14px;background:#111d2a;border:1px solid #7ac;border-top:none;border-radius:0 0 6px 6px">
   <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
@@ -1490,9 +1488,9 @@ status_lines = [
     "",
     "## Review",
     "",
-    f"Open `~/photo-sort/review/index.html` in a browser. Each album is a contact sheet — confidence badge top-right, filename + date overlay.",
+    "Open `~/photo-sort/review/index.html` in a browser. Each album is a contact sheet — confidence badge top-right, filename + date overlay.",
     "",
-    f"Cluster albums (`Cluster-XX`) include CLIP-derived label suggestions to help you rename them.",
+    "Cluster albums (`Cluster-XX`) include CLIP-derived label suggestions to help you rename them.",
     "",
     "## Album sizes",
     "",

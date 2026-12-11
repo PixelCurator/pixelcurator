@@ -28,7 +28,7 @@ tokenizer = open_clip.get_tokenizer(model_tag.MODEL_NAME)
 model = model.to(device).eval()
 print(f"  loaded in {time.time()-t0:.1f}s")
 
-print(f"Reading inventory...")
+print("Reading inventory...")
 with open(CSV_PATH) as f:
     rows = [r for r in csv.DictReader(f) if r["has_local_derivative"] == "True"]
 random.seed(42)
@@ -67,7 +67,7 @@ for i in range(0, len(paths), BATCH_SIZE):
         try:
             img = Image.open(p).convert("RGB")
             imgs.append(preprocess(img))
-        except Exception as e:
+        except Exception:
             failed += 1
     if not imgs:
         continue
@@ -85,7 +85,7 @@ print(f"  failed: {failed}")
 print(f"  embedding shape: {embeddings.shape}, dtype: {embeddings.dtype}")
 
 # Zero-shot classification — sim matrix
-print(f"\nTop-3 categories per image (sample of 10):")
+print("\nTop-3 categories per image (sample of 10):")
 sims = embeddings @ text_feats.cpu().numpy().T
 labels = list(prompts.keys())
 for i in random.sample(range(loaded), min(10, loaded)):

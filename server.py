@@ -90,7 +90,7 @@ if INBOX.exists():
                 path_by_uuid[r["uuid"]] = r["derivative_path"]
 
 # Embeddings for similarity
-print(f"Loading embeddings...", flush=True)
+print("Loading embeddings...", flush=True)
 emb = np.load(EMB)
 uuids_emb = json.loads(IDX.read_text())
 uuid_to_idx = {u: i for i, u in enumerate(uuids_emb)}

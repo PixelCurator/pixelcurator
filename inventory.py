@@ -2,7 +2,6 @@
 """Inventory: per photo, check local availability of original + preview derivatives."""
 import csv
 import os
-import sys
 from pathlib import Path
 
 import osxphotos

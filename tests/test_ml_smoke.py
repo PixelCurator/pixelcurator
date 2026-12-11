@@ -304,8 +304,6 @@ def test_01_embed_hard_fails_on_mismatched_space_tag(tmp_path):
     switch would silently mix incompatible embedding spaces (#38)."""
     import json
 
-    import numpy as np
-
     root = tmp_path / "pixel-root"
     meta = root / "metadata"
     photos = root / "photos"
