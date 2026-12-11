@@ -77,6 +77,8 @@ def load_effective_assignments():
         for r in csv.DictReader(f):
             effective[r["uuid"]] = r["album"]
     effective.update(corrected)
+    for uid in corrections_log.deleted(CORRECTIONS_CSV):
+        effective.pop(uid, None)
     album_to_uids = defaultdict(list)
     for uid, album in effective.items():
         if album in corrections_log.SKIP_ALBUMS:

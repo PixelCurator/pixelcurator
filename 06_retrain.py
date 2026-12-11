@@ -242,10 +242,15 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
     confidences = probs.max(axis=1)
     classes = clf.classes_
 
+    # Emptied from Thrash: still embedded, but no longer in the library.
+    gone = corrections_log.deleted(CORRECTIONS_CSV)
+
     # Count outcomes
     stats = Counter()
     rows = []
     for uid, pred, conf in zip(uuids_emb, predicted, confidences):
+        if uid in gone:
+            continue
         if uid in corrections and corrections[uid] not in SKIP_ALBUMS:
             # Ground-truth override — always goes to corrected album at full confidence
             # SKIP_ALBUMS (e.g. Thrash) are NOT baked into assignments.csv;

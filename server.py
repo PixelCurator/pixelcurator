@@ -81,6 +81,8 @@ if not CORRECTIONS.exists():
 load_corrections_from_csv = corrections_log.replay
 
 corrections = load_corrections_from_csv(CORRECTIONS)
+# Emptied from Thrash: still in the embedding index, never shown again.
+deleted_uuids = corrections_log.deleted(CORRECTIONS)
 
 # Inbox: load derivative paths for photos not yet in inventory
 INBOX = ROOT / "metadata" / "inbox.csv"
@@ -130,10 +132,13 @@ def find_similar(uid: str, n: int = 20) -> list:
         return []
     target = emb[uuid_to_idx[uid]]
     sims = emb @ target
+    gone = [uuid_to_idx[u] for u in deleted_uuids if u in uuid_to_idx]
+    sims[gone] = -np.inf
     k = min(n + 1, sims.shape[0])
     part = np.argpartition(-sims, k - 1)[:k]
     top = part[np.argsort(-sims[part])]
-    return [(uuids_emb[int(j)], float(sims[int(j)])) for j in top if uuids_emb[int(j)] != uid][:n]
+    return [(uuids_emb[int(j)], float(sims[int(j)])) for j in top
+            if uuids_emb[int(j)] != uid and np.isfinite(sims[int(j)])][:n]
 
 
 def apply_correction(uid: str, album: str, source: str = "manual") -> str:
@@ -858,6 +863,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": f"delete helper did not run: {e}"[:500]}, 500); return
             if rc.returncode != 0:
                 self._json({"ok": False, "error": rc.stderr[:500]}); return
+            # Only what Photos.app really deleted leaves our state; the rest
+            # stays in Thrash.
+            lines = rc.stdout.splitlines()
+            reported = {l[len("DELETED:"):].strip() for l in lines if l.startswith("DELETED:")}
+            failed = len(thrash_uids) - len(reported.intersection(thrash_uids))
+            thrash_uids = [u for u in thrash_uids if u in reported]
+            message = " ".join(l for l in lines if not l.startswith("DELETED:")).strip()
+            if not thrash_uids:
+                self._json({"ok": False, "error": rc.stderr[:500] or message
+                            or "no photo was deleted"}); return
             # Write tombstone entries so Thrash doesn't reappear after server restart,
             # then remove from in-memory corrections dict
             with _lock:
@@ -869,9 +884,16 @@ class Handler(BaseHTTPRequestHandler):
                 for u in thrash_uids:
                     corrections.pop(u, None)
                     path_by_uuid.pop(u, None)
+                    assigned.pop(u, None)
+                    deleted_uuids.add(u)
                 # Empty Trash is irreversible — clear undo/redo so bar disappears
                 _undo_stack.clear()
                 _redo_stack.clear()
+            gone = set(thrash_uids)
+
+            def drop_deleted(rows):
+                rows[:] = [r for r in rows if r["uuid"] not in gone]
+            _rewrite_csv(ASSIGN, drop_deleted)
             # Remove trashed UUIDs from inbox.csv (they're deleted, shouldn't reappear)
             inbox_path = ROOT / "metadata" / "inbox.csv"
             thrash_set = set(thrash_uids)
@@ -912,7 +934,8 @@ class Handler(BaseHTTPRequestHandler):
             # Regenerate sheets to remove deleted photos from all views
             subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                            capture_output=True, timeout=120)
-            self._json({"ok": True, "deleted": len(thrash_uids), "message": rc.stdout.strip()}); return
+            self._json({"ok": True, "deleted": len(thrash_uids), "failed": failed,
+                        "message": message}); return
 
         self.send_error(404)
 
@@ -941,6 +964,7 @@ for u in uuids:
         photo = photoscript.Photo(u)
         lib.delete([photo])
         deleted += 1
+        print(f"DELETED:{u}", flush=True)
     except Exception as e:
         errors += 1
         print(f"  skip {u}: {e}", file=sys.stderr)

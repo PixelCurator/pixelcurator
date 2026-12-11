@@ -88,3 +88,21 @@ def replay_with_manual_protection(path: Path) -> tuple[dict[str, str], set[str]]
                 active.pop(r["uuid"], None)
                 protected.discard(r["uuid"])
     return active, protected
+
+
+def deleted(path: Path) -> set[str]:
+    """uuids removed from the library by Empty Thrash and not touched since.
+
+    Their embeddings stay in the index, so everything that derives albums or
+    results from the index has to leave them out.
+    """
+    result: set[str] = set()
+    if not path.exists():
+        return result
+    with path.open() as f:
+        for r in csv.DictReader(f):
+            if r.get("source") == "emptied":
+                result.add(r["uuid"])
+            else:
+                result.discard(r["uuid"])
+    return result
