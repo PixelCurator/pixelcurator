@@ -12,6 +12,9 @@ Modes:
               Seed albums + clusters pre-filled; Yves edits new_album.
   --dry-run  Print what would be written; no Photos.app changes.
   --write    Actually create albums and add photos via osxphotos.
+              Prints the plan first and requires --yes (or an interactive
+              "yes" on a TTY); non-interactive runs without --yes abort.
+              Exits non-zero if any chunk failed to be added.
 
 Safety:
   - Never deletes albums or photos.
@@ -20,17 +23,24 @@ Safety:
   - Skips rows where enabled != "1".
   - Photos already in the target album are silently kept (osxphotos no-op).
   - "Thrash" is a local-only review marker — NEVER written to Photos.app.
+  - corrections.csv is replayed over assignments.csv before planning (a
+    correction overrides the assignment); uuids whose effective album is
+    Thrash or _test_ (corrections_log.SKIP_ALBUMS) are never written.
 """
 import argparse
 import csv
 import logging
+import os
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path.home() / "photo-sort"
+import corrections_log
+
+ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
+CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
 
 # Albums that are local-only review markers — never written to Photos.app
 WRITE_SKIP = {"Thrash"}
@@ -51,6 +61,28 @@ def load_assignments():
     with ASSIGN_CSV.open() as f:
         for r in csv.DictReader(f):
             album_to_uids[r["album"]].append(r["uuid"])
+    return album_to_uids
+
+
+def load_effective_assignments():
+    """album -> [uuid] with corrections.csv replayed over assignments.csv.
+
+    A correction overrides the assignment (last entry per uuid wins, an
+    empty new_album tombstone restores the assignment). uuids whose
+    effective album is in corrections_log.SKIP_ALBUMS (Thrash, _test_) are
+    dropped entirely so they can never be added to any Photos.app album.
+    """
+    corrected = corrections_log.replay(CORRECTIONS_CSV)
+    effective = {}
+    with ASSIGN_CSV.open() as f:
+        for r in csv.DictReader(f):
+            effective[r["uuid"]] = r["album"]
+    effective.update(corrected)
+    album_to_uids = defaultdict(list)
+    for uid, album in effective.items():
+        if album in corrections_log.SKIP_ALBUMS:
+            continue
+        album_to_uids[album].append(uid)
     return album_to_uids
 
 
@@ -108,18 +140,19 @@ def load_renames():
 
 
 def osxphotos_add(album_name: str, uuids: list, write: bool):
-    """Use `osxphotos run` would need a Python script. Simpler: build a small inline command.
-       We call osxphotos's `albums --add` capability via a helper script.
+    """Add `uuids` to `album_name` via a small osxphotos helper script.
+
+    Returns a list of failure dicts {album, count, error}; empty means success.
     """
     # Use `osxphotos albums` CLI if available, else fall back to PhotoKit via PhotosLibrary in venv.
     # Easiest path: call `osxphotos` to add photos to album.
     # osxphotos has `osxphotos add-to-album --album NAME --uuid UUID ...`
     # but we batch via a temp file with UUIDs.
     if not uuids:
-        return
+        return []
     log.info(f"  [{'WRITE' if write else 'DRY'}] album={album_name!r}  +{len(uuids)} photos")
     if not write:
-        return
+        return []
     # Write UUIDs to temp file
     tmp = ROOT / "logs" / "_tmp_uuids.txt"
     tmp.write_text("\n".join(uuids))
@@ -135,9 +168,15 @@ def osxphotos_add(album_name: str, uuids: list, write: bool):
         capture_output=True, text=True
     )
     if rc.returncode != 0:
-        log.error(f"    helper failed: {rc.stderr[:500]}")
-    else:
-        log.info(f"    {rc.stdout.strip()}")
+        # The helper exits non-zero when any chunk failed; its stdout carries
+        # the per-chunk "chunk N failed: ..." lines, stderr any crash output.
+        detail = "\n".join(
+            x for x in (rc.stdout.strip(), rc.stderr.strip()) if x
+        )[:500] or f"helper exited with status {rc.returncode}"
+        log.error(f"    helper failed (rc={rc.returncode}): {detail}")
+        return [{"album": album_name, "count": len(uuids), "error": detail}]
+    log.info(f"    {rc.stdout.strip()}")
+    return []
 
 
 _ADD_HELPER_SRC = '''#!/usr/bin/env python3
@@ -182,6 +221,8 @@ for i in range(0, len(uuids), CHUNK):
         errors += 1
         print(f"chunk {i} failed: {e}")
 print(f"added {added}/{len(uuids)} (errors {errors})")
+if errors:
+    sys.exit(1)
 '''
 
 
@@ -190,22 +231,20 @@ def main():
     p.add_argument("--init", action="store_true", help="Generate default renames.csv")
     p.add_argument("--dry-run", action="store_true", help="Print plan, no writes")
     p.add_argument("--write", action="store_true", help="Actually write to Photos.app")
+    p.add_argument("--yes", action="store_true",
+                   help="Skip the confirmation prompt for --write (required when stdin is not a TTY)")
     args = p.parse_args()
 
     if args.init:
         init_renames()
-        return
+        return 0
 
     if not (args.dry_run or args.write):
         p.error("specify --init, --dry-run, or --write")
 
-    if args.write:
-        log.warning("=== WRITE MODE — will create/modify Photos.app albums ===")
-        log.warning("    iCloud will sync these albums to all your devices.")
-
     rename_map = load_renames()
     log.info(f"Loaded rename map: {len(rename_map)} albums enabled")
-    album_to_uids = load_assignments()
+    album_to_uids = load_effective_assignments()
 
     # Merge: target_album -> list of uuids (deduplicated)
     target_to_uids = defaultdict(set)
@@ -216,14 +255,38 @@ def main():
     log.info(f"Total target albums: {len(target_to_uids)}")
     log.info(f"Total unique photos to add: {len(set.union(*target_to_uids.values())) if target_to_uids else 0}")
 
+    if args.write:
+        log.warning("=== WRITE MODE — will create/modify Photos.app albums ===")
+        log.warning("    iCloud will sync these albums to all your devices.")
+        for target in sorted(target_to_uids):
+            if target in WRITE_SKIP:
+                continue
+            log.info(f"  plan: album={target!r}  +{len(target_to_uids[target])} photos")
+        if not args.yes:
+            if not sys.stdin.isatty():
+                log.error("Refusing to write: confirmation required. Re-run with --yes "
+                          "(non-interactive) or from a terminal to confirm.")
+                return 2
+            if input("Type 'yes' to write these albums to Photos.app: ").strip().lower() != "yes":
+                log.error("Aborted by user; nothing written.")
+                return 2
+
+    failures = []
     for target in sorted(target_to_uids.keys()):
         if target in WRITE_SKIP:
             log.info(f"  [SKIP] {target!r} is a local-only marker — not written to Photos.app")
             continue
-        osxphotos_add(target, sorted(target_to_uids[target]), write=args.write)
+        failures.extend(osxphotos_add(target, sorted(target_to_uids[target]), write=args.write))
+
+    if failures:
+        log.error(f"=== {len(failures)} album(s) had failures ===")
+        for fl in failures:
+            log.error(f"  album={fl['album']!r} photos={fl['count']} error={fl['error']}")
+        return 1
 
     log.info("Done.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
