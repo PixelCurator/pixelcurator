@@ -117,11 +117,16 @@ def safe_album_filename(album: str) -> str:
     return album.replace("/", "_").replace(" ", "_").replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
 
 
+def _esc(value) -> str:
+    """Escape a Photos-derived string for HTML text and quoted attribute context."""
+    return html.escape(str(value), quote=True)
+
+
 SERVER_BASE = "/img"  # relative: sheets are served by server.py itself
 
 
 def img_url(uuid: str) -> str:
-    return f"{SERVER_BASE}/{uuid}"
+    return f"{SERVER_BASE}/{_esc(uuid)}"
 
 
 HTML_HEAD = """<!doctype html>
@@ -380,7 +385,16 @@ async function loadSimilar() {
     const cell = document.createElement('div');
     cell.className = 'cell';
     cell.dataset.uuid = s.uuid;
-    cell.innerHTML = `<img src="/img/${s.uuid}" loading="lazy"><span class="score">${s.score.toFixed(2)}</span><span class="info">${s.album}</span>`;
+    const img = document.createElement('img');
+    img.src = '/img/' + encodeURIComponent(s.uuid);
+    img.loading = 'lazy';
+    const score = document.createElement('span');
+    score.className = 'score';
+    score.textContent = s.score.toFixed(2);
+    const info = document.createElement('span');
+    info.className = 'info';
+    info.textContent = s.album;
+    cell.append(img, score, info);
     cell.onclick = () => cell.classList.toggle('selected');
     grid.appendChild(cell);
   }
@@ -632,15 +646,15 @@ async function restoreOne(uuid, event) {
         url = img_url(uid)
         if album == "Thrash":
             action_btn = (
-                f'<button class="restore-btn" onclick="restoreOne(\'{uid}\',event)" '
+                f'<button class="restore-btn" data-uuid="{_esc(uid)}" onclick="restoreOne(this.dataset.uuid,event)" '
                 f'title="Restore from Trash" '
                 f'style="position:absolute;bottom:4px;right:4px;background:#2a4a2a;color:#7c7;'
                 f'border:1px solid #4a8;padding:3px 8px;border-radius:3px;cursor:pointer;font-size:11px;font-weight:600">↩ Restore</button>'
             )
         else:
-            action_btn = f'<button class="trash-btn" onclick="trashOne(\'{uid}\',event)" title="Move to Thrash">🗑</button>'
+            action_btn = f'<button class="trash-btn" data-uuid="{_esc(uid)}" onclick="trashOne(this.dataset.uuid,event)" title="Move to Thrash">🗑</button>'
         parts.append(
-            f'<div class="cell" data-uuid="{uid}" data-conf="{conf:.4f}">'
+            f'<div class="cell" data-uuid="{_esc(uid)}" data-conf="{conf:.4f}">'
             f'<img src="{url}" loading="lazy">'
             f'<span class="conf">{conf_label}</span>'
             f'<span class="info">{html.escape(fn)} {html.escape(date)} {html.escape(uid[:8])}</span>'
@@ -697,13 +711,13 @@ if inbox_rows:
         uid = r["uuid"]
         fn = r.get("original_filename", "")[:20]
         date = r.get("date", "")[:10]
-        url = f"/img/{uid}"
+        url = _esc(f"/img/{uid}")
         inbox_parts.append(
-            f'<div class="cell" data-uuid="{uid}" data-conf="0">'
+            f'<div class="cell" data-uuid="{_esc(uid)}" data-conf="0">'
             f'<img src="{url}" loading="lazy">'
             f'<span class="conf" style="background:#e8a;color:#000">new</span>'
             f'<span class="info">{html.escape(fn)} {html.escape(date)} {html.escape(uid[:8])}</span>'
-            f'<button class="trash-btn" onclick="trashOne(\'{uid}\',event)" title="Move to Thrash">🗑</button>'
+            f'<button class="trash-btn" data-uuid="{_esc(uid)}" onclick="trashOne(this.dataset.uuid,event)" title="Move to Thrash">🗑</button>'
             f'</div>'
         )
     inbox_parts.append('</div>')
@@ -1058,16 +1072,16 @@ if inbox_rows:
         _uid = _r["uuid"]
         _fn = html.escape(_r.get("original_filename", "")[:20])
         _date = html.escape(_r.get("date", "")[:10])
-        _url = f"/img/{_uid}"
+        _url = _esc(f"/img/{_uid}")
         # Already corrected (e.g. Thrash) → add class so _renderInbox() skips it
         _cls = "cell corrected" if _uid in _corr else "cell"
         parts.append(
-            f'<div class="{_cls}" data-uuid="{_uid}" data-conf="0" style="display:none">'
+            f'<div class="{_cls}" data-uuid="{_esc(_uid)}" data-conf="0" style="display:none">'
             f'<img src="{_url}" loading="lazy">'
             f'<div class="inbox-chk"></div>'
             f'<span class="conf" style="background:#e8a;color:#000">new</span>'
             f'<span class="info">{_fn} {_date} {html.escape(_uid[:8])}</span>'
-            f'<button class="trash-btn" onclick="trashOne(\'{_uid}\',event)" title="Move to Thrash">🗑</button>'
+            f'<button class="trash-btn" data-uuid="{_esc(_uid)}" onclick="trashOne(this.dataset.uuid,event)" title="Move to Thrash">🗑</button>'
             f'</div>'
         )
     parts.append(f"""  </div>
@@ -1159,7 +1173,7 @@ async function _loadInboxBatchAlbums() {{
   const r = await fetch('/api/albums');
   const albs = await r.json();
   const sel = document.getElementById('inbox-batch-album');
-  sel.innerHTML = albs.map(a => `<option value="${{a}}">${{a}}</option>`).join('');
+  sel.replaceChildren(...albs.map(a => new Option(a, a)));
   _inboxAlbumsLoaded = true;
 }}
 function _inboxVisible() {{
@@ -1337,14 +1351,14 @@ for album, uids in main_albums:
     if album in unsure_by_main:
         u_album, u_uids = unsure_by_main[album]
         u_fn = safe_album_filename(u_album) + ".html"
-        toggle = (f'<button onclick="toggleUnsure(\'{row_id}\',this)" '
+        toggle = (f'<button class="unsure-toggle-btn" data-row-id="{_esc(row_id)}" '
                   f'title="{len(u_uids):,} unsure photos — click to expand" '
                   f'style="background:none;border:none;color:#555;cursor:pointer;'
                   f'padding:0 5px 0 0;font-size:11px;line-height:1;vertical-align:middle">▶</button>')
         unsure_row_html = (
-            f'<tr id="{row_id}" style="display:none">'
+            f'<tr id="{_esc(row_id)}" style="display:none">'
             f'<td style="padding:3px 8px 3px 24px;background:#161616">'
-            f'<a href="{u_fn}" style="color:#8ab;font-size:12px">↳ {html.escape(u_album)}</a></td>'
+            f'<a href="{_esc(u_fn)}" style="color:#8ab;font-size:12px">↳ {html.escape(u_album)}</a></td>'
             f'<td style="text-align:right;padding:3px 8px;background:#161616;'
             f'font-size:12px;color:#666">{len(u_uids):,}</td>'
             f'<td style="background:#161616"></td></tr>'
@@ -1352,18 +1366,18 @@ for album, uids in main_albums:
     else:
         toggle = '<span style="display:inline-block;width:20px"></span>'
 
-    esc = html.escape(album).replace("'", "\\'")
-    edit_btn = (f'<button onclick="startRename(\'{esc}\',this)" title="Rename album" '
+    esc = _esc(album)
+    edit_btn = (f'<button class="rename-btn" data-album="{esc}" title="Rename album" '
                 f'style="background:none;border:none;color:#555;cursor:pointer;'
                 f'padding:2px 3px;font-size:12px;line-height:1">✏️</button>')
-    merge_btn = (f'<button onclick="startMerge(\'{esc}\',this)" title="Merge into another album" '
+    merge_btn = (f'<button class="merge-btn" data-album="{esc}" title="Merge into another album" '
                  f'style="background:none;border:none;color:#555;cursor:pointer;'
                  f'padding:2px 3px;font-size:12px;line-height:1">⊕</button>')
 
     parts.append(
         f'<tr style="border-bottom:1px solid #222">'
         f'<td style="padding:6px 8px">{toggle}'
-        f'<a href="{fn}" style="color:#7ac">{html.escape(album)}</a></td>'
+        f'<a href="{_esc(fn)}" style="color:#7ac">{html.escape(album)}</a></td>'
         f'<td style="text-align:right;padding:6px 8px">{len(uids):,}</td>'
         f'<td style="width:52px;padding:2px 4px;text-align:right;white-space:nowrap">'
         f'{edit_btn}{merge_btn}</td></tr>'
@@ -1374,6 +1388,13 @@ for album, uids in main_albums:
 parts.append('</table>')
 parts.append("""
 <script>
+// Names reach the handlers via data-* attributes (never via inline JS string literals).
+document.querySelectorAll('button.unsure-toggle-btn').forEach(b =>
+  b.addEventListener('click', () => toggleUnsure(b.dataset.rowId, b)));
+document.querySelectorAll('button.rename-btn').forEach(b =>
+  b.addEventListener('click', () => startRename(b.dataset.album, b)));
+document.querySelectorAll('button.merge-btn').forEach(b =>
+  b.addEventListener('click', () => startMerge(b.dataset.album, b)));
 function toggleUnsure(id, btn) {
   const row = document.getElementById(id);
   const hidden = row.style.display === 'none';
@@ -1420,8 +1441,7 @@ function startMerge(albumName, btn) {
     .filter(n => !n.endsWith('-unsure') && n !== albumName);
   const sel = document.createElement('select');
   sel.style.cssText = 'position:absolute;right:0;top:100%;background:#1a1a1a;color:#eee;border:1px solid #e8a;padding:4px 6px;border-radius:4px;font-size:12px;z-index:50;min-width:180px;max-height:300px;overflow-y:auto';
-  sel.innerHTML = '<option value="">— merge into… —</option>' +
-    allAlbums.map(n => `<option value="${n}">${n}</option>`).join('');
+  sel.replaceChildren(new Option('— merge into… —', ''), ...allAlbums.map(n => new Option(n, n)));
   sel.onchange = () => {
     const target = sel.value;
     if (!target) return;
