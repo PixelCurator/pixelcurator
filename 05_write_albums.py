@@ -140,9 +140,9 @@ def load_renames():
 
 
 def osxphotos_add(album_name: str, uuids: list, write: bool):
-    """Returns a list of failure dicts {album, count, error}; empty = success."""
-    """Use `osxphotos run` would need a Python script. Simpler: build a small inline command.
-       We call osxphotos's `albums --add` capability via a helper script.
+    """Add `uuids` to `album_name` via a small osxphotos helper script.
+
+    Returns a list of failure dicts {album, count, error}; empty means success.
     """
     # Use `osxphotos albums` CLI if available, else fall back to PhotoKit via PhotosLibrary in venv.
     # Easiest path: call `osxphotos` to add photos to album.
