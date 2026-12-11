@@ -107,8 +107,8 @@ def test_hrefs_escaped(index_html):
     # raw (undecoded) href values carry no markup characters
     for m in re.finditer(r'<a href="([^"]*)"', index_html):
         assert "<" not in m.group(1) and ">" not in m.group(1)
-    assert 'href="a&lt;b&gt;c.html"' in index_html
-    assert 'href="Say_&quot;Hi&quot;.html"' in index_html
+    assert 'href="a%3Cb%3Ec.html"' in index_html
+    assert 'href="Say_%22Hi%22.html"' in index_html
 
 
 def test_index_js_uses_dom_apis(index_html):
