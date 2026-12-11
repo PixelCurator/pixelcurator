@@ -1,91 +1,89 @@
-# PixelCurator
+# PixelCurator (Python prototype)
 
-<!-- OpenSSF Scorecard badge — the api.scorecard.dev badge only resolves for
-     PUBLIC repos. Uncomment this once the repo is made public (and flip
-     publish_results to true in .github/workflows/scorecard.yml):
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/PixelCurator/pixelcurator/badge)](https://scorecard.dev/viewer/?uri=github.com/PixelCurator/pixelcurator)
--->
+Sorts a macOS Photos.app library into albums on your own machine, using CLIP embeddings and NudeNet scores, with a browser UI for review. Photos are not uploaded anywhere; the model weights are downloaded on first use.
 
-On-device AI photo library organizer for macOS Photos.app. Classifies tens of thousands of photos into user-defined albums using CLIP + NudeNet + Apple's face recognition, all running locally — no cloud uploads.
-
-## Status
-
-**Prototype** (Python + JS, runs in browser via local HTTP server). Production target: native macOS app (SwiftUI + embedded Python + WKWebView).
+**Status (2026-12):** prototype. The native iPhone, iPad and Mac app is a separate rebuild in [PixelCurator/app](https://github.com/PixelCurator/app); earlier plans to package this Python code as a Mac app are superseded.
 
 ## What it does
 
-1. **Inventory** the Photos library via [osxphotos](https://github.com/RhetTbull/osxphotos)
-2. **Embed** every photo with OpenAI CLIP ViT-B-32 (QuickGELU config, Apple Silicon MPS)
-3. **NSFW-score** every photo via NudeNet (ONNX, on-device)
-4. **Extract** Apple's face recognition (people + pets) from the Photos DB
-5. **Classify** against user's album taxonomy:
-   - Person-based (Yves, family, pets, band) — exact match from face data
-   - NSFW (Pornografie, Nacktheit) — NudeNet probabilities
-   - CLIP zero-shot (Aquarium, Konzerte & Festivals, Werkstatt, …) — user-defined names with English prompts internally
-6. **Review UI** — browser-based contact sheets with click-to-reassign modal + "find similar" via CLIP cosine
-7. **Write back** to Photos.app via `photoscript` (creates albums, never modifies originals)
+1. `inventory.py` lists the library via [osxphotos](https://github.com/RhetTbull/osxphotos).
+2. `01_embed.py` embeds each local preview with CLIP ViT-B-32 (OpenAI weights, QuickGELU).
+3. `02_nsfw.py` scores each photo with NudeNet.
+4. `06_taxonomy.py` assigns albums from CLIP text prompts, NSFW scores and, optionally, person names. The album list is hard-coded for one library: edit it for yours.
+5. `server.py` serves the review UI: reassign photos, find similar ones, rename or merge albums, undo, process new photos and retrain on your corrections.
+6. `05_write_albums.py` creates albums in Photos.app and adds photos to them. iCloud syncs those albums.
 
-Confidence convention: ≥80% → main album, 50–80% → `-unsure` album, <50% → catch-all `Diverses`.
+The review UI's "empty Thrash" action moves the photos in `Thrash` to Photos.app's Recently Deleted.
 
-## Layout
+Assignments with confidence of at least 0.80 go to the album, 0.50 to 0.80 to `<album>-unsure`, and the rest to `Diverses`.
 
-```
-PixelCurator/
-├── inventory.py             # Photos.app DB scan → inventory.csv
-├── 01_embed.py              # CLIP embeddings → embeddings/clip_vitb32.npy
-├── 02_nsfw.py               # NudeNet → metadata/nsfw_scores.csv
-├── 03_classify_cluster.py   # Legacy seed+HDBSCAN/KMeans (kept for reference)
-├── 06_taxonomy.py           # Current classifier: persons + CLIP + NSFW
-├── 04_contact_sheets.py     # HTML+JS contact sheets with click modal
-├── 05_write_albums.py       # photoscript helper to write Photos.app albums
-├── server.py                # Local HTTP server: sheets, images, reassign API
-├── run_pipeline.sh          # Orchestrator: embed → NSFW → classify → sheets
-├── embeddings/              # CLIP numpy arrays + UUID index (~167 MB)
-├── metadata/                # CSV/JSON state (inventory, NSFW, assignments, corrections)
-├── review/                  # Generated HTML contact sheets
-└── logs/                    # All run logs per stage
-```
+Person-based albums read `metadata/persons_per_photo.json` (`{"<uuid>": ["<name>", …]}`). No script here writes that file; without it, those albums stay empty.
 
-## Run from scratch
+## Requirements
+
+- macOS with a local Photos library (local previews are enough, originals are not needed)
+- Python 3.12 (the version CI uses)
+- [pipx](https://pipx.pypa.io) for osxphotos
+- Full Disk Access for the terminal that runs the scripts
+- Apple Silicon recommended; embedding falls back to the CPU elsewhere
+
+## Run
 
 ```bash
-cd PixelCurator
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# pipx + osxphotos for Photos.app access (needs Full Disk Access)
 pipx install osxphotos
 pipx inject osxphotos photoscript
 
-# stage by stage
-python inventory.py                # ~1 min
-python 01_embed.py                 # ~25 min (Apple Silicon MPS)
-python 02_nsfw.py                  # ~40 min (CPU)
-python 06_taxonomy.py              # ~3 min
-python 04_contact_sheets.py        # <30 sec
+# inventory.py needs osxphotos, so it runs with that interpreter
+~/.local/pipx/venvs/osxphotos/bin/python inventory.py
+python 01_embed.py
+python 02_nsfw.py
+python 06_taxonomy.py
+python 04_contact_sheets.py
 
-# launch review UI
-python server.py
-# open http://127.0.0.1:8765/
+python server.py        # http://127.0.0.1:8765/
 ```
 
-## Requirements
+Write the result to Photos.app:
 
-- macOS 14+ (Sonoma) for the modern Photos DB schema
-- Apple Silicon strongly recommended (Intel works but 5–10× slower for embeddings)
-- **Full Disk Access** granted to the terminal / Claude.app launching the scripts
-- Photos.app library local (iCloud derivatives are sufficient — full originals not required)
-- ~200–300 MB free disk for models + embeddings
+```bash
+python 05_write_albums.py --init      # creates metadata/renames.csv; edit it
+python 05_write_albums.py --dry-run
+python 05_write_albums.py --write
+```
 
-## Architecture notes
+Later:
 
-Productization roadmap (decisions on file):
-- Decision: native macOS app (not web — iCloud doesn't expose OAuth for Photos)
-- Hybrid migration path: SwiftUI shell + embedded Python + WKWebView for the existing review UI
-- Monetization: €39 one-time + free tier up to ~2 000 photos, no time trial
-- Distribution: notarized DMG outside Mac App Store
+| Command | Purpose |
+|---|---|
+| `python 07_incremental.py --all` | Detect and classify new photos |
+| `python 06_retrain.py` | Retrain on your corrections |
+| `python 08_import_photos_albums.py --dry-run` | Import album memberships from Photos.app as corrections |
 
-## Origin
+`run_pipeline.sh` is the older unattended variant: it waits for `01_embed.py` to finish, then runs `02_nsfw.py`, `03_classify_cluster.py` (seed categories plus clustering, replaced by `06_taxonomy.py`) and `04_contact_sheets.py`.
 
-Built during a sorting session on a personal library of 81 559 photos (June 2026). The prototype lives in `~/photo-sort/` as the active working copy; this directory is the canonical archived copy for the productization effort.
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PIXEL_ROOT` | `~/photo-sort` | Data directory: `embeddings/`, `metadata/`, `review/`, `logs/` |
+| `PIXEL_OSXPHOTOS_PYTHON` | pipx venv of osxphotos | Interpreter for the Photos.app helpers |
+| `PIXEL_PORT` | `8765` | Review server port |
+| `PIXEL_PYTHON` | `venv/bin/python` next to the scripts | Interpreter used by `run_pipeline.sh` |
+
+`PIXEL_ROOT` holds your data, including file names and face-derived names. Keep it out of version control.
+
+## Development
+
+```bash
+pip install --require-hashes -r requirements-ci.txt
+ruff check .
+python -m pytest tests/ -q
+```
+
+`tests/test_ml_smoke.py` needs the packages from `requirements.txt` and runs in the `ML smoke test` workflow.
+
+Security reports: [SECURITY.md](SECURITY.md). Licence: [MIT](LICENSE).

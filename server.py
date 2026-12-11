@@ -25,9 +25,10 @@ from pathlib import Path
 import numpy as np
 
 import atomic_io
+import config
 import corrections_log
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 REVIEW = ROOT / "review"
 INV = ROOT / "metadata" / "inventory.csv"
 ASSIGN = ROOT / "metadata" / "assignments.csv"
@@ -405,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/api/inbox-detect-stream", "/api/inbox-process-stream"):
             mode = "--detect" if path == "/api/inbox-detect-stream" else "--process"
-            cmd = [sys.executable, str(ROOT / "07_incremental.py"), mode]
+            cmd = [sys.executable, config.script("07_incremental.py"), mode]
             if not self._take_pipeline():
                 return
             self.send_response(200)
@@ -448,7 +449,7 @@ class Handler(BaseHTTPRequestHandler):
                         reload_state()
                     if mode == "--detect" and count > 0:
                         # Regenerate index.html so inline inbox grid reflects new photos
-                        subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+                        subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                                        capture_output=True, timeout=120)
                     payload = json.dumps({"type": "done", "count": count})
                 else:
@@ -469,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._take_pipeline():
                 return
             regen = query.get("regen", "1") != "0"
-            cmd = [sys.executable, str(ROOT / "06_retrain.py")]
+            cmd = [sys.executable, config.script("06_retrain.py")]
             if not regen:
                 cmd.append("--no-regen")
             self.send_response(200)
@@ -533,7 +534,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # Thrash.html / Inbox.html: regenerate on-demand if missing
         if not target.exists() and target.name in ("Thrash.html", "Inbox.html"):
-            subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                            capture_output=True, timeout=120)
             # If still missing after regen (Thrash empty / inbox empty), redirect to index
             if not target.exists():
@@ -622,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
                 for old in name_map:
                     stale = REVIEW / (_safe_fn(old) + ".html")
                     if stale.exists(): stale.unlink()
-                subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], capture_output=True, timeout=120)
+                subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
                 dst_stack.append({
                     "type": "rename",
                     "desc": ("↩ " if is_undo else "↪ ") + action["desc"],
@@ -645,7 +646,7 @@ class Handler(BaseHTTPRequestHandler):
                         for uid in list(corrections):
                             if uid in affected and corrections[uid] in name_map_rev:
                                 corrections[uid] = name_map_rev[corrections[uid]]
-                    subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], capture_output=True, timeout=120)
+                    subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
                     dst_stack.append({
                         "type": "merge",
                         "desc": "↪ " + action["desc"],
@@ -657,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
                     target = action["data"]["target"]
                     name_map = {source: target, source + "-unsure": target + "-unsure"}
                     _remap_albums(ASSIGN, "album", name_map)
-                    subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], capture_output=True, timeout=120)
+                    subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
                     dst_stack.append({
                         "type": "merge",
                         "desc": "↩ " + action["desc"],
@@ -690,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
             if album == "Thrash" and changes:
                 threading.Thread(
                     target=lambda: subprocess.run(
-                        [sys.executable, str(ROOT / "04_contact_sheets.py")],
+                        [sys.executable, config.script("04_contact_sheets.py")],
                         capture_output=True, timeout=120),
                     daemon=True).start()
             self._json({"ok": True, "count": len(changes), "album": album}); return
@@ -720,7 +721,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/retrain":
             body = self._read_body()
             regen = body.get("regenerate", True)
-            cmd = [sys.executable, str(ROOT / "06_retrain.py")]
+            cmd = [sys.executable, config.script("06_retrain.py")]
             if not regen:
                 cmd.append("--no-regen")
             rc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -758,7 +759,7 @@ class Handler(BaseHTTPRequestHandler):
             for src in name_map:
                 stale = REVIEW / (_safe_fn(src) + ".html")
                 if stale.exists(): stale.unlink()
-            subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                            capture_output=True, timeout=120)
             self._json({"ok": True, "merged": merged, "map": name_map}); return
 
@@ -789,7 +790,7 @@ class Handler(BaseHTTPRequestHandler):
                 for src in name_map2:
                     stale = REVIEW / (_safe_fn(src) + ".html")
                     if stale.exists(): stale.unlink()
-                subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+                subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                                capture_output=True, timeout=120)
                 self._json({"ok": True, "action": "merged", "target": canonical, "merged": merged2}); return
             # Record undo BEFORE applying the rename
@@ -816,7 +817,7 @@ class Handler(BaseHTTPRequestHandler):
             for old in name_map:
                 stale = REVIEW / (_safe_fn(old) + ".html")
                 if stale.exists(): stale.unlink()
-            subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                            capture_output=True, timeout=120)
             self._json({"ok": True, "renamed": renamed, "map": name_map}); return
 
@@ -827,16 +828,23 @@ class Handler(BaseHTTPRequestHandler):
             thrash_uids = [u for u, v in corrections.items() if v == "Thrash"]
             if not thrash_uids:
                 self._json({"ok": True, "deleted": 0, "message": "Thrash is already empty"}); return
-            # Write helper script and call osxphotos venv python to delete
+            try:
+                osx_python = config.osxphotos_python()
+            except config.ConfigError as e:
+                self._json({"ok": False, "error": str(e)}, 500); return
+            # photoscript runs in the osxphotos venv, so the helper is a separate script.
             helper = ROOT / "_delete_helper.py"
             helper.write_text(_DELETE_HELPER_SRC)
             tmp = ROOT / "logs" / "_thrash_uuids.txt"
+            tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text("\n".join(thrash_uids))
-            osx_python = Path.home() / ".local" / "pipx" / "venvs" / "osxphotos" / "bin" / "python"
-            rc = subprocess.run(
-                [str(osx_python), str(helper), str(tmp)],
-                capture_output=True, text=True, timeout=120
-            )
+            try:
+                rc = subprocess.run(
+                    [osx_python, str(helper), str(tmp)],
+                    capture_output=True, text=True, timeout=120
+                )
+            except (OSError, subprocess.TimeoutExpired) as e:
+                self._json({"ok": False, "error": f"delete helper did not run: {e}"[:500]}, 500); return
             if rc.returncode != 0:
                 self._json({"ok": False, "error": rc.stderr[:500]}); return
             # Write tombstone entries so Thrash doesn't reappear after server restart,
@@ -891,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                             "ismovie": "False",
                         })
             # Regenerate sheets to remove deleted photos from all views
-            subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")],
+            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
                            capture_output=True, timeout=120)
             self._json({"ok": True, "deleted": len(thrash_uids), "message": rc.stdout.strip()}); return
 

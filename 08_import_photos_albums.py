@@ -20,17 +20,15 @@ import csv
 import datetime as dt
 import json
 import logging
-import os
 import subprocess
 import sys
-from pathlib import Path
 
+import config
 import corrections_log
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
-OSX_PYTHON = Path.home() / ".local" / "pipx" / "venvs" / "osxphotos" / "bin" / "python"
 DUMP_FILE = ROOT / "metadata" / "_photos_albums_dump.json"
 
 logging.basicConfig(
@@ -105,10 +103,15 @@ print(f"RESULT:{len(uuid_albums)}", flush=True)
 def run_dump() -> dict:
     """Run helper in osxphotos venv; return parsed dump dict."""
     log.info("=== Phase 1: Dump Photos.app album assignments ===")
+    try:
+        osx_python = config.osxphotos_python()
+    except config.ConfigError as e:
+        log.error(str(e))
+        sys.exit(2)
     helper = ROOT / "_photos_albums_dump_helper.py"
     helper.write_text(_DUMP_HELPER_SRC)
     proc = subprocess.Popen(
-        [str(OSX_PYTHON), str(helper), str(ROOT)],
+        [osx_python, str(helper), str(ROOT)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     )
     for line in proc.stdout:
@@ -273,7 +276,7 @@ def main() -> None:
 
     if args.regen and not args.dry_run:
         log.info("Regenerating contact sheets…")
-        subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], check=True)
+        subprocess.run([sys.executable, config.script("04_contact_sheets.py")], check=True)
         log.info("Done.")
 
 

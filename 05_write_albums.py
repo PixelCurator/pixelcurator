@@ -30,15 +30,14 @@ Safety:
 import argparse
 import csv
 import logging
-import os
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
 
+import config
 import corrections_log
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
 
@@ -144,27 +143,23 @@ def osxphotos_add(album_name: str, uuids: list, write: bool):
 
     Returns a list of failure dicts {album, count, error}; empty means success.
     """
-    # Use `osxphotos albums` CLI if available, else fall back to PhotoKit via PhotosLibrary in venv.
-    # Easiest path: call `osxphotos` to add photos to album.
-    # osxphotos has `osxphotos add-to-album --album NAME --uuid UUID ...`
-    # but we batch via a temp file with UUIDs.
     if not uuids:
         return []
     log.info(f"  [{'WRITE' if write else 'DRY'}] album={album_name!r}  +{len(uuids)} photos")
     if not write:
         return []
-    # Write UUIDs to temp file
+    try:
+        osx_python = config.osxphotos_python()
+    except config.ConfigError as e:
+        log.error(f"    {e}")
+        return [{"album": album_name, "count": len(uuids), "error": str(e)}]
     tmp = ROOT / "logs" / "_tmp_uuids.txt"
     tmp.write_text("\n".join(uuids))
-    # Invoke osxphotos via the pipx venv that has Photos access
-    osx = Path.home() / ".local" / "bin" / "osxphotos"
-    # We need a small Python helper because osxphotos CLI doesn't have a direct
-    # "add-to-album" command in 0.75. Use photoscript via osxphotos venv.
+    # photoscript runs in the osxphotos venv, so the helper is a separate script.
     helper = ROOT / "_add_to_album_helper.py"
     helper.write_text(_ADD_HELPER_SRC)
-    osx_python = Path.home() / ".local" / "pipx" / "venvs" / "osxphotos" / "bin" / "python"
     rc = subprocess.run(
-        [str(osx_python), str(helper), album_name, str(tmp)],
+        [osx_python, str(helper), album_name, str(tmp)],
         capture_output=True, text=True
     )
     if rc.returncode != 0:

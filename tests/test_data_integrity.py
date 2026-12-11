@@ -156,9 +156,11 @@ def test_lock_released_after_success(srv):
     assert not srv._pipeline_lock.locked()
 
 
-def test_second_request_409_while_stream_runs_then_released(srv):
+def test_second_request_409_while_stream_runs_then_released(srv, monkeypatch):
     flag = srv.root / "go"
-    (srv.root / "06_retrain.py").write_text(
+    fake = srv.root / "06_retrain.py"
+    monkeypatch.setattr(srv.config, "script", lambda name: str(srv.root / name))
+    fake.write_text(
         "import sys, time\nfrom pathlib import Path\n"
         f"while not Path({str(flag)!r}).exists():\n    time.sleep(0.05)\n"
         "print('done')\n")
