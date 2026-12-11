@@ -21,6 +21,7 @@ import threading
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
 
@@ -428,7 +429,12 @@ class Handler(BaseHTTPRequestHandler):
             }); return
         if path == "/api/similar":
             uid = query.get("uuid", "")
-            n = int(query.get("n", "20"))
+            try:
+                n = int(query.get("n", "20"))
+            except ValueError:
+                n = 0
+            if n < 1:
+                self._json({"error": "n must be a positive integer"}, 400); return
             res = find_similar(uid, n)
             self._json({"uuid": uid, "similar": [{"uuid": u, "score": s, "album": current_album(u)} for u, s in res]}); return
         if path == "/api/corrections":
@@ -597,7 +603,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/" or path == "":
             target = REVIEW / "index.html"
         else:
-            rel = path.lstrip("/")
+            # Album names become file names, so links arrive percent-encoded.
+            # Strip the slashes after decoding: "%2F..." must stay inside REVIEW.
+            rel = unquote(path).lstrip("/")
             if ".." in rel:
                 self.send_error(403); return
             target = REVIEW / rel
@@ -722,6 +730,8 @@ class Handler(BaseHTTPRequestHandler):
             if not album:
                 self._json({"error": "new_album required"}, 400); return
             uids = body.get("uuids") or ([body["uuid"]] if "uuid" in body else [])
+            if not isinstance(uids, list) or not all(isinstance(u, str) for u in uids):
+                self._json({"error": "uuids must be a list of strings"}, 400); return
             src = body.get("source", "manual")
             changes = []
             for u in uids:
