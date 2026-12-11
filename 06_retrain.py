@@ -18,11 +18,12 @@ After training:
   - conf < 0.50 → Diverses
   Corrected photos always get conf=1.0 and their corrected album (no -unsure).
 
-Writes: metadata/assignments.csv (backup: assignments.csv.bak)
+Writes: metadata/assignments.csv (backups: assignments.csv.<ts>.bak, last 5 kept)
 Then:   regenerates all review/*.html via 04_contact_sheets.py
 """
 import argparse
 import csv
+import datetime as _dt
 import json
 import logging
 import os
@@ -52,6 +53,14 @@ MIN_CORR = 3
 
 # Minimum confidence in original assignment to include as a weak label
 WEAK_THRESHOLD = 0.80   # was 0.92 — lowered so albums with conf 0.80-0.92 survive retrain
+
+# Hold-out evaluation on corrections only (never on the model's own weak labels)
+HOLDOUT_SEED = 42
+HOLDOUT_FRACTION = 0.2
+HOLDOUT_MIN_CORRECTIONS = 10   # below this the estimate is meaningless -> skip
+
+# How many timestamped assignments.csv backups to keep
+BACKUP_KEEP = 5
 
 # Albums that are local-only / noise — never used as training labels
 SKIP_ALBUMS = corrections_log.SKIP_ALBUMS
@@ -158,6 +167,74 @@ def train_classifier(X, y, weights):
     return clf
 
 
+def split_holdout(corrections, seed=HOLDOUT_SEED, fraction=HOLDOUT_FRACTION):
+    """Deterministic (fixed-seed) split of corrections into (train, test) dicts."""
+    uids = sorted(corrections)
+    order = np.random.default_rng(seed).permutation(len(uids))
+    n_test = max(1, int(round(len(uids) * fraction))) if uids else 0
+    test_ids = {uids[i] for i in order[:n_test]}
+    train = {u: a for u, a in corrections.items() if u not in test_ids}
+    test = {u: a for u, a in corrections.items() if u in test_ids}
+    return train, test
+
+
+def holdout_accuracy(corrections, assigned, emb, uuid_to_idx, trainer=None):
+    """Train on a split of the corrections, score on the held-out part.
+
+    Only corrections are scored: the weak labels are the model's own earlier
+    predictions, so scoring them would just measure self-agreement. Held-out
+    uuids are also removed from the weak-label pool. Corrections of albums
+    below MIN_CORR cannot be learned by design and are not scored.
+
+    Returns (accuracy | None, n_scored, message).
+    """
+    trainer = trainer or train_classifier
+    counts = Counter(corrections.values())
+    usable = {u: a for u, a in corrections.items()
+              if counts[a] >= MIN_CORR and u in uuid_to_idx}
+    if len(usable) < HOLDOUT_MIN_CORRECTIONS:
+        return None, 0, (f"Hold-out accuracy skipped: only {len(usable)} usable "
+                         f"corrections (need >= {HOLDOUT_MIN_CORRECTIONS})")
+    train, test = split_holdout(usable)
+    weak_pool = {u: v for u, v in assigned.items() if u not in test}
+    X, y, w = build_training_set(train, weak_pool, emb, uuid_to_idx)
+    if len(X) == 0:
+        return None, 0, "Hold-out accuracy skipped: no training data after split"
+    clf = trainer(X, y, w)
+    ids = sorted(test)
+    pred = clf.predict(normalize(np.array([emb[uuid_to_idx[u]] for u in ids],
+                                          dtype=np.float32)))
+    hits = sum(1 for u, p in zip(ids, pred) if p == test[u])
+    acc = hits / len(ids)
+    return acc, len(ids), (f"Hold-out accuracy (corrections only, seed={HOLDOUT_SEED}): "
+                           f"{hits}/{len(ids)} = {acc:.3f}")
+
+
+def albums_without_training_data(assigned, classes):
+    """Albums currently in assignments.csv that the new model cannot predict.
+
+    After a retrain these photos get re-bucketed into other albums; make that
+    visible instead of letting the albums vanish silently.
+    """
+    known = set(classes)
+    current = {a[:-len("-unsure")] if a.endswith("-unsure") else a
+               for a, _c, _s in assigned.values()}
+    return sorted(a for a in current
+                  if a not in known and a not in SKIP_ALBUMS and a != "Diverses")
+
+
+def rotate_backup(path, keep=BACKUP_KEEP, now=None):
+    """Copy `path` to `<name>.<UTC timestamp>.bak`; keep only the newest `keep`."""
+    path = Path(path)
+    now = now or _dt.datetime.now(_dt.UTC)
+    backup = path.with_name(f"{path.name}.{now.strftime('%Y%m%dT%H%M%S%f')}.bak")
+    backup.write_bytes(path.read_bytes())
+    old = sorted(path.parent.glob(f"{path.name}.*.bak"))
+    for b in old[:-keep] if keep > 0 else old:
+        b.unlink()
+    return backup
+
+
 def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
     all_norm = normalize(emb.astype(np.float32))
     probs = clf.predict_proba(all_norm)      # (N, n_classes)
@@ -192,6 +269,15 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
         rows.append((uid, album, f"{final_conf:.4f}", source))
         stats[album] += 1
 
+    # Manually sorted photos that were never embedded (inbox photos sorted by
+    # hand skip CLIP) live only in corrections.csv; keep them in assignments.
+    embedded = set(uuids_emb)
+    for uid, album in sorted(corrections.items()):
+        if uid in embedded or album in SKIP_ALBUMS:
+            continue
+        rows.append((uid, album, "1.0000", "correction"))
+        stats[album] += 1
+
     log.info(f"  Predicted {len(rows)} photos across {len(stats)} albums")
 
     # Top albums by count
@@ -203,8 +289,7 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
         return stats
 
     # Backup
-    backup = ASSIGN_CSV.with_suffix(".csv.bak")
-    backup.write_bytes(ASSIGN_CSV.read_bytes())
+    backup = rotate_backup(ASSIGN_CSV)
     log.info(f"  Backup → {backup.name}")
 
     with atomic_io.atomic_write(ASSIGN_CSV, "w", newline="") as f:
@@ -261,9 +346,17 @@ def main():
         log.error("No training data! Add more corrections first.")
         sys.exit(1)
 
+    # Honest accuracy estimate on held-out corrections
+    _acc, _n, msg = holdout_accuracy(corrections, assigned, emb, uuid_to_idx)
+    log.info(f"  {msg}")
+
     # Train
     log.info("Training Logistic Regression…")
     clf = train_classifier(X, y, weights)
+    missing = albums_without_training_data(assigned, clf.classes_)
+    if missing:
+        log.warning(f"  {len(missing)} album(s) have no training data and will "
+                    f"not be predicted: {missing}")
 
     # Predict + write
     log.info("Predicting all photos…")
@@ -274,7 +367,6 @@ def main():
 
     # Record retrain checkpoint so the UI can show "N new since last retrain"
     if not args.dry_run:
-        import datetime as _dt
         checkpoint = {
             "timestamp": _dt.datetime.now(_dt.UTC).isoformat(),
             "corrections_count": len(corrections),

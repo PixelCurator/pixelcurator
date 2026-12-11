@@ -61,6 +61,52 @@ def _check_aligned(emb, uuids) -> None:
         log.error(str(e))
         sys.exit(3)
 
+def split_already_embedded(rows, known_uuids):
+    """Split inbox rows into (to_embed, already_embedded).
+
+    A crash after the embedding write but before the inventory append leaves
+    uuids in the embedding index that the next --detect reports as new again.
+    Those must not be embedded/appended a second time (duplicate rows).
+    Duplicate uuids inside one batch are collapsed (first row wins).
+    """
+    known = set(known_uuids)
+    seen: set = set()
+    to_embed, already = [], []
+    for r in rows:
+        u = r["uuid"]
+        if u in seen:
+            continue
+        seen.add(u)
+        (already if u in known else to_embed).append(r)
+    return to_embed, already
+
+
+def append_new_embeddings(old_emb, old_uuids, new_emb, new_uuids):
+    """Append embeddings, dropping uuids already indexed or repeated in the batch.
+
+    Returns (combined_emb, combined_uuids, added_uuids). The existing row
+    wins for a uuid that is already indexed.
+    """
+    seen = set(old_uuids)
+    keep, added = [], []
+    for i, u in enumerate(new_uuids):
+        if u in seen:
+            continue
+        seen.add(u)
+        keep.append(i)
+        added.append(u)
+    if not keep:
+        return old_emb, list(old_uuids), []
+    return (np.vstack([old_emb, np.asarray(new_emb)[keep]]),
+            list(old_uuids) + added, added)
+
+
+def _load_index_uuids() -> list:
+    if not EMB_IDX.exists():
+        return []
+    return json.loads(EMB_IDX.read_text())
+
+
 # ── detect helper (runs in osxphotos venv) ────────────────────────────────────
 
 _DETECT_HELPER_SRC = r'''#!/usr/bin/env python3
@@ -165,11 +211,17 @@ def run_process(regen: bool = True):
                    if r["uuid"] in manual_album and manual_album[r["uuid"]] not in SKIP_ALBUMS]
     thrash_rows = [r for r in all_with_path
                    if manual_album.get(r["uuid"]) in SKIP_ALBUMS]
-    todo = [r for r in all_with_path if r["uuid"] not in manual_album]
+    todo_all = [r for r in all_with_path if r["uuid"] not in manual_album]
+    # Dedupe against the embedding index: a crash between the embedding write
+    # and the inventory append must not re-embed (and duplicate) the uuid.
+    todo, already_embedded = split_already_embedded(todo_all, _load_index_uuids())
+    if already_embedded:
+        log.info(f"  {len(already_embedded)} already embedded (crash recovery) — "
+                 "reusing stored embeddings")
     log.info(f"  {len(manual_rows)} manually sorted (keeping user assignment)")
     log.info(f"  {len(thrash_rows)} trashed (skipped — use Empty Trash to delete)")
     log.info(f"  {len(todo)} photos to embed + classify with ML")
-    if not manual_rows and not todo:
+    if not manual_rows and not todo and not already_embedded:
         log.info("  Nothing to commit.")
         return
 
@@ -233,23 +285,33 @@ def run_process(regen: bool = True):
     else:
         log.info("  All inbox photos manually sorted — skipping CLIP embedding")
 
-    # Load existing embeddings + append new ML embeddings
+    # Load existing embeddings + append new ML embeddings (deduped)
     if new_emb_arr is not None:
         log.info("  Appending to embeddings…")
         old_emb = np.load(EMB_NPY)
         old_uuids = json.loads(EMB_IDX.read_text())
         _check_aligned(old_emb, old_uuids)
-        combined_emb = np.vstack([old_emb, new_emb_arr])
-        combined_uuids = old_uuids + new_uuids
-        with atomic_io.atomic_write(EMB_NPY) as f:
-            np.save(f, combined_emb)
-        atomic_io.atomic_write_text(EMB_IDX, json.dumps(combined_uuids))
-        model_tag.write_tag(EMB_NPY)
+        combined_emb, combined_uuids, added = append_new_embeddings(
+            old_emb, old_uuids, new_emb_arr, new_uuids)
+        if added:
+            with atomic_io.atomic_write(EMB_NPY) as f:
+                np.save(f, combined_emb)
+            atomic_io.atomic_write_text(EMB_IDX, json.dumps(combined_uuids))
+            model_tag.write_tag(EMB_NPY)
         log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
     else:
         combined_emb = np.load(EMB_NPY)
         combined_uuids = json.loads(EMB_IDX.read_text())
         _check_aligned(combined_emb, combined_uuids)
+
+    # Photos to classify: freshly embedded + recovered (already embedded) ones.
+    # Embeddings are read back from the combined matrix so both are uniform.
+    uuid_to_idx = {u: i for i, u in enumerate(combined_uuids)}
+    new_uuids = list(dict.fromkeys(
+        list(new_uuids) + [r["uuid"] for r in already_embedded
+                           if r["uuid"] in uuid_to_idx]))
+    new_emb_arr = (combined_emb[[uuid_to_idx[u] for u in new_uuids]]
+                   if new_uuids else None)
 
     # Train classifier + classify ML photos (only if ML photos were embedded)
     preds: list = []
@@ -275,7 +337,6 @@ def run_process(regen: bool = True):
             for r in csv.DictReader(f):
                 assigned[r["uuid"]] = (r["album"], float(r["confidence"]))
 
-        uuid_to_idx = {u: i for i, u in enumerate(combined_uuids)}
         from collections import Counter
         corr_counts = Counter(corrections_cl.values())
         valid_corr = {a for a, n in corr_counts.items() if n >= MIN_CORR}
@@ -317,8 +378,19 @@ def run_process(regen: bool = True):
     # ── Write to inventory.csv and assignments.csv ───────────────────────────
     # Include BOTH manually sorted and ML-classified photos
     ml_uuids_set = set(new_uuids)
-    ml_inv_rows = [r for r in inbox_rows if r["uuid"] in ml_uuids_set]
-    all_inv_rows = manual_rows + ml_inv_rows
+    ml_inv_rows = list({r["uuid"]: r for r in inbox_rows
+                        if r["uuid"] in ml_uuids_set}.values())
+    # Idempotent appends: never write a uuid twice into inventory/assignments
+    # (a rerun after a partial write would otherwise duplicate rows).
+    def _csv_uuids(path):
+        if not path.exists():
+            return set()
+        with path.open(newline="") as fh:
+            return {r["uuid"] for r in csv.DictReader(fh)}
+    inv_known = _csv_uuids(INV_CSV)
+    asg_known = _csv_uuids(ASSIGN_CSV)
+    manual_rows = list({r["uuid"]: r for r in manual_rows}.values())
+    all_inv_rows = [r for r in manual_rows + ml_inv_rows if r["uuid"] not in inv_known]
 
     inv_fields = ["uuid", "original_filename", "date", "ismissing",
                   "has_local_original", "has_local_derivative", "derivative_path",
@@ -339,11 +411,15 @@ def run_process(regen: bool = True):
         w = csv.writer(f)
         # Manually sorted: commit with their chosen album, conf=1.0
         for r in manual_rows:
+            if r["uuid"] in asg_known:
+                continue
             album = manual_album[r["uuid"]]
             w.writerow([r["uuid"], album, "1.0000", "manual_inbox"])
             added += 1
         # ML-classified:
         for uid, pred, conf in zip(new_uuids, preds, confs):
+            if uid in asg_known:
+                continue
             if conf >= CONF_MAIN:
                 album = pred
             elif conf >= CONF_UNSURE:
