@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Stage 4: Generate HTML contact sheets per album + STATUS.md.
 
-Output:
-  ~/photo-sort/review/index.html — list of all albums with counts + jumps
-  ~/photo-sort/review/<album>.html — thumbnails grid per album
-  ~/photo-sort/STATUS.md — overview for Yves
+Output under PIXEL_ROOT:
+  review/index.html    — all albums with counts and links
+  review/<album>.html  — thumbnail grid per album
+  STATUS.md            — album sizes and next steps
 
-Cluster albums show CLIP-derived label suggestions so Yves can rename them.
+Cluster albums show CLIP-derived label suggestions as renaming hints.
 """
 import csv
 import html
@@ -17,9 +17,10 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import config
 import corrections_log
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 INV_CSV = ROOT / "metadata" / "inventory.csv"
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CLUSTER_META = ROOT / "metadata" / "cluster_meta.json"
@@ -1488,9 +1489,9 @@ status_lines = [
     "",
     "## Review",
     "",
-    "Open `~/photo-sort/review/index.html` in a browser. Each album is a contact sheet — confidence badge top-right, filename + date overlay.",
+    "Run `python server.py` and open http://127.0.0.1:8765/. Each album is a contact sheet.",
     "",
-    "Cluster albums (`Cluster-XX`) include CLIP-derived label suggestions to help you rename them.",
+    "Cluster albums (`Cluster-XX`) include CLIP-derived label suggestions.",
     "",
     "## Album sizes",
     "",
@@ -1517,16 +1518,15 @@ status_lines.extend([
     "",
     "## Next steps",
     "",
-    "1. Open `review/index.html` and click through albums.",
-    "2. For each `Cluster-XX`: decide on a final album name (or merge with another).",
-    "3. For each `-unsure` album: spot-check; tell me which ones look fine to merge into the main album.",
-    "4. Once names are decided, I write the albums to Photos.app via `osxphotos`. **iCloud will sync** the new albums to all your devices.",
+    "1. Click through the albums and correct wrong assignments.",
+    "2. Rename or merge `Cluster-XX` albums.",
+    "3. Spot-check the `-unsure` albums.",
+    "4. Write albums to Photos.app: `python 05_write_albums.py --init`, edit `metadata/renames.csv`, then `--dry-run` and `--write`.",
     "",
     "## Caveats",
     "",
-    "- NSFW detection (NudeNet) has false positives on artistic nudes, babies, beach photos. Spot-check `Pornografie` and `Nacktheit` carefully.",
-    "- CLIP zero-shot on the small thumbnails (60% of photos are <100KB) is less precise than on full-res. Expect 70-85% accuracy on the seed categories.",
-    "- Cluster suggestions are CLIP nearest-text-prompts to the cluster centroid — they're hints, not labels.",
+    "- NudeNet produces false positives (art, babies, beach photos). Spot-check the NSFW albums.",
+    "- Cluster suggestions are the nearest CLIP text prompts to the cluster centroid: hints, not labels.",
     "",
 ])
 STATUS_MD.write_text("\n".join(status_lines))

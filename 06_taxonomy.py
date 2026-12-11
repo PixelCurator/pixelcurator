@@ -43,9 +43,10 @@ import numpy as np
 import torch
 import open_clip
 
+import config
 import model_tag
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 EMB_PATH = ROOT / "embeddings" / "clip_vitb32.npy"
 IDX_PATH = ROOT / "embeddings" / "clip_vitb32_uuids.json"
 NSFW_CSV = ROOT / "metadata" / "nsfw_scores.csv"
@@ -76,7 +77,12 @@ log.info("Loading embeddings + persons...")
 emb = np.load(EMB_PATH).astype(np.float32)
 uuids = json.loads(IDX_PATH.read_text())
 emb = emb / (np.linalg.norm(emb, axis=1, keepdims=True) + 1e-9)
-persons_map = json.loads(PERSONS_JSON.read_text())
+# Optional: {uuid: [person names]}. Nothing in this repo writes it.
+if PERSONS_JSON.exists():
+    persons_map = json.loads(PERSONS_JSON.read_text())
+else:
+    log.warning("%s not found: skipping person-based albums", PERSONS_JSON)
+    persons_map = {}
 
 nsfw = {}
 with NSFW_CSV.open() as f:

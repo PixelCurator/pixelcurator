@@ -27,17 +27,17 @@ from pathlib import Path
 import numpy as np
 
 import atomic_io
+import config
 import corrections_log
 import model_tag
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 INV_CSV = ROOT / "metadata" / "inventory.csv"
 INBOX_CSV = ROOT / "metadata" / "inbox.csv"
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
 EMB_NPY = ROOT / "embeddings" / "clip_vitb32.npy"
 EMB_IDX = ROOT / "embeddings" / "clip_vitb32_uuids.json"
-OSX_PYTHON = Path.home() / ".local" / "pipx" / "venvs" / "osxphotos" / "bin" / "python"
 
 CONF_MAIN = 0.80
 CONF_UNSURE = 0.50
@@ -162,10 +162,15 @@ print(f"RESULT:{len(new_photos)}")
 
 def run_detect():
     log.info("=== Phase 1: Detect new photos ===")
+    try:
+        osx_python = config.osxphotos_python()
+    except config.ConfigError as e:
+        log.error(str(e))
+        sys.exit(2)
     helper = ROOT / "_inbox_detect_helper.py"
     helper.write_text(_DETECT_HELPER_SRC)
     proc = subprocess.Popen(
-        [str(OSX_PYTHON), str(helper), str(ROOT)],
+        [osx_python, str(helper), str(ROOT)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
     )
     count = 0
@@ -449,7 +454,7 @@ def run_process(regen: bool = True):
     # Regenerate contact sheets (skip in test mode via --no-regen)
     if regen:
         log.info("  Regenerating contact sheets…")
-        subprocess.run([sys.executable, str(ROOT / "04_contact_sheets.py")], check=True)
+        subprocess.run([sys.executable, config.script("04_contact_sheets.py")], check=True)
     log.info("=== Process complete ===")
 
 

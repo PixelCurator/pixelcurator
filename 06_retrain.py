@@ -35,9 +35,10 @@ from pathlib import Path
 import numpy as np
 
 import atomic_io
+import config
 import corrections_log
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
 EMB_NPY = ROOT / "embeddings" / "clip_vitb32.npy"
@@ -305,7 +306,7 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
 def regenerate_sheets():
     log.info("Regenerating contact sheets (04_contact_sheets.py)…")
     rc = subprocess.run(
-        [sys.executable, str(ROOT / "04_contact_sheets.py")],
+        [sys.executable, config.script("04_contact_sheets.py")],
         capture_output=False,   # stream output live
     )
     if rc.returncode != 0:

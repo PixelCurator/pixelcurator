@@ -3,16 +3,16 @@
 import csv
 import random
 import time
-from pathlib import Path
 
 import torch
 import open_clip
 from PIL import Image
 import numpy as np
 
+import config
 import model_tag
 
-CSV_PATH = Path.home() / "photo-sort" / "metadata" / "inventory.csv"
+CSV_PATH = config.pixel_root() / "metadata" / "inventory.csv"
 N_SAMPLE = 200
 BATCH_SIZE = 32
 

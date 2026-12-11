@@ -23,9 +23,10 @@ import open_clip
 from PIL import Image
 
 import atomic_io
+import config
 import model_tag
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 CSV_PATH = ROOT / "metadata" / "inventory.csv"
 EMB_PATH = ROOT / "embeddings" / "clip_vitb32.npy"
 IDX_PATH = ROOT / "embeddings" / "clip_vitb32_uuids.json"

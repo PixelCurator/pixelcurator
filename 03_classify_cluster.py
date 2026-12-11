@@ -26,10 +26,11 @@ import numpy as np
 import torch
 import open_clip
 
+import config
 import model_tag
 from sklearn.cluster import MiniBatchKMeans
 
-ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))
+ROOT = config.pixel_root()
 EMB_PATH = ROOT / "embeddings" / "clip_vitb32.npy"
 IDX_PATH = ROOT / "embeddings" / "clip_vitb32_uuids.json"
 NSFW_CSV = ROOT / "metadata" / "nsfw_scores.csv"

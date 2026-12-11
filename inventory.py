@@ -2,16 +2,19 @@
 """Inventory: per photo, check local availability of original + preview derivatives."""
 import csv
 import os
-from pathlib import Path
 
 import osxphotos
 
-OUT_CSV = Path.home() / "photo-sort" / "metadata" / "inventory.csv"
+import config
+
+OUT_CSV = config.pixel_root() / "metadata" / "inventory.csv"
 OUT_CSV.parent.mkdir(parents=True, exist_ok=True)
 
 print("Loading PhotosDB...", flush=True)
 db = osxphotos.PhotosDB()
 photos = db.photos(intrash=False)
+if not photos:
+    raise SystemExit("No photos found in the Photos library.")
 print(f"Total photos (not in trash): {len(photos)}", flush=True)
 
 stats = {
