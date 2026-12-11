@@ -27,6 +27,8 @@ del os.environ["PIXEL_ROOT"]
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     r = make_pixel_root(tmp_path / "root")
+    # The helper subprocess is mocked; CI has no osxphotos venv to point at.
+    monkeypatch.setenv("PIXEL_OSXPHOTOS_PYTHON", sys.executable)
     monkeypatch.setattr(wa, "ROOT", r)
     monkeypatch.setattr(wa, "ASSIGN_CSV", r / "metadata" / "assignments.csv")
     monkeypatch.setattr(wa, "CORRECTIONS_CSV", r / "metadata" / "corrections.csv")
