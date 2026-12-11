@@ -1,0 +1,29 @@
+# Ruff config for CI lint (.github/workflows/tests.yml). The ruff version is
+# pinned (with hashes) in requirements-ci.txt.
+target-version = "py312"
+
+[lint]
+# Ruff's default rule set, made explicit.
+select = ["E4", "E7", "E9", "F"]
+
+# Baseline of findings that exist on main and need non-mechanical edits
+# (68 at introduction). Scoped per file AND per rule, so new violations of any
+# other rule, or of the same rule in another file, still fail CI. Burn this
+# list down by fixing a file and deleting its entry; do not add entries.
+[lint.per-file-ignores]
+# E702/E701: compact one-line `a = 1; b = 2` / `if x: y` style (12 + 12 + 33 + 3)
+"03_classify_cluster.py" = ["E702"]
+"server.py" = [
+    "E701",  # 12
+    "E702",  # 33
+    "E741",  # 2: ambiguous name `l`
+    "F841",  # 1: unused local; removing it needs a review of side effects
+]
+"tests/test_data_integrity.py" = ["E702"]
+# F841: unused assignment whose right-hand side may have side effects
+# (e.g. a PhotosDB handle), so not auto-removed.
+"05_write_albums.py" = ["F841"]
+"06_retrain.py" = ["F841"]
+# E402: a late import (after a statement / REPO_ROOT definition); moving it is a manual edit.
+"tests/test_commit_inbox.py" = ["E402", "F841"]
+"embed_test.py" = ["E402"]

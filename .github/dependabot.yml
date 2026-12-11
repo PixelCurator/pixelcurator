@@ -1,6 +1,11 @@
 version: 2
 updates:
-  # Python dependencies pinned in requirements.txt.
+  # Python dependencies: `>=` floors in requirements.txt, plus the hash-locked
+  # CI sets compiled from requirements-ci.in / requirements-ml-smoke.in
+  # (requirements-ci.txt, requirements-ml-smoke.txt). Dependabot's pip
+  # ecosystem treats a requirements*.txt with a matching .in as a pip-compile
+  # lockfile and re-runs pip-compile (hashes preserved); it does not run uv.
+  # Review lock-file PRs for a full hash set and an unchanged package list.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:

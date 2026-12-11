@@ -15,7 +15,6 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image
 from nudenet import NudeDetector
 
 ROOT = Path(os.environ.get("PIXEL_ROOT", str(Path.home() / "photo-sort")))

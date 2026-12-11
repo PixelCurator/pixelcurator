@@ -26,7 +26,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import pytest
 
 from .conftest import (
     TEST_UUIDS,

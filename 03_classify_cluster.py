@@ -19,7 +19,7 @@ import logging
 import os
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -235,7 +235,7 @@ if unassigned >= N_CLUSTERS * 50:
 
     log.info(f"  all {N_CLUSTERS} clusters kept (KMeans has no noise category)")
 else:
-    log.warning(f"  too few unassigned for clustering; all → 'Unsortiert'")
+    log.warning("  too few unassigned for clustering; all → 'Unsortiert'")
     for uid in unassigned_uuids:
         assignments[uid] = ("Unsortiert", 0.0, "fallback", -1)
 
