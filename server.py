@@ -428,7 +428,12 @@ class Handler(BaseHTTPRequestHandler):
             }); return
         if path == "/api/similar":
             uid = query.get("uuid", "")
-            n = int(query.get("n", "20"))
+            try:
+                n = int(query.get("n", "20"))
+            except ValueError:
+                n = 0
+            if n < 1:
+                self._json({"error": "n must be a positive integer"}, 400); return
             res = find_similar(uid, n)
             self._json({"uuid": uid, "similar": [{"uuid": u, "score": s, "album": current_album(u)} for u, s in res]}); return
         if path == "/api/corrections":
@@ -722,6 +727,8 @@ class Handler(BaseHTTPRequestHandler):
             if not album:
                 self._json({"error": "new_album required"}, 400); return
             uids = body.get("uuids") or ([body["uuid"]] if "uuid" in body else [])
+            if not isinstance(uids, list) or not all(isinstance(u, str) for u in uids):
+                self._json({"error": "uuids must be a list of strings"}, 400); return
             src = body.get("source", "manual")
             changes = []
             for u in uids:
