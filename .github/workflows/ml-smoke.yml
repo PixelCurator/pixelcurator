@@ -27,17 +27,21 @@
 # NudeDetector().detect() through 02_nsfw.py's own, unmodified, production
 # import path).
 #
-# Trigger: NOT every push/PR. Installing the full ML stack + downloading the
-# CLIP ViT-B-32 weights (~350MB, cached below) costs real wall-clock time on
-# every run even when cached, which is wasted cost on a PR that only touches
-# e.g. a review/*.html template or the README. The actual failure mode this
-# guards against is a *dependency bump*, so the job runs when the dependency
-# manifest or the ML source files themselves change, plus a weekly schedule
-# (catches a break introduced by an upstream wheel republish under an
-# existing pin) and workflow_dispatch (manual/on-demand). This narrows the
-# trigger deliberately -- see the app repo's pr-fallback-ci.yml for the
-# sibling quota-aware pattern of only paying a cost when the thing being
-# protected against actually changed.
+# Trigger: the expensive job does NOT run for every change. Installing the full
+# ML stack + downloading the CLIP ViT-B-32 weights (~350MB, cached below) costs
+# real wall-clock time even when cached, which is wasted on a PR that only
+# touches e.g. a review/*.html template or the README. The failure mode this
+# guards against is a *dependency bump*, so it runs when the dependency
+# manifest or the ML source files change, plus a weekly schedule (catches a
+# break introduced by an upstream wheel republish under an existing pin) and
+# workflow_dispatch (manual/on-demand).
+#
+# The smoke job is a required status check on main, so the workflow must start
+# for EVERY pull request: a `paths:` filter on pull_request would leave the
+# check unreported and the PR blocked forever. The `changes` job filters
+# instead, and a skipped job counts as success. If `changes` itself fails, the
+# smoke job runs anyway rather than skipping to a false success. Keep the file
+# list in `changes` in sync with the push `paths` below.
 name: ML smoke test
 
 on:
@@ -57,18 +61,6 @@ on:
       - '.github/workflows/ml-smoke.yml'
   pull_request:
     branches: [ main ]
-    paths:
-      - 'requirements.txt'
-      - 'requirements-ml-smoke.in'
-      - 'requirements-ml-smoke.txt'
-      - '01_embed.py'
-      - '02_nsfw.py'
-      - '03_classify_cluster.py'
-      - 'config.py'
-      - 'model_tag.py'
-      - 'nsfw_labels.py'
-      - 'tests/test_ml_smoke.py'
-      - '.github/workflows/ml-smoke.yml'
   schedule:
     - cron: '41 4 * * 1'  # weekly, Monday 04:41 UTC (offset from scorecard.yml's Monday 07:27 UTC)
   workflow_dispatch:
@@ -81,8 +73,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect ML-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      ml: ${{ steps.filter.outputs.ml }}
+    steps:
+      - name: Filter changed files
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            ml:
+              - 'requirements.txt'
+              - 'requirements-ml-smoke.in'
+              - 'requirements-ml-smoke.txt'
+              - '01_embed.py'
+              - '02_nsfw.py'
+              - '03_classify_cluster.py'
+              - 'config.py'
+              - 'model_tag.py'
+              - 'nsfw_labels.py'
+              - 'tests/test_ml_smoke.py'
+              - '.github/workflows/ml-smoke.yml'
+
   ml-smoke:
     name: ML pipeline smoke test (torch/torchvision/numpy/onnxruntime)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.ml != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
