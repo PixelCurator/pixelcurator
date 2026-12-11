@@ -23,3 +23,11 @@ progress and coordinate responsible disclosure once a fix is available.
 
 PixelCurator is under active development. Security fixes are applied to the
 latest `main` branch.
+
+## Local Review Server
+
+`server.py` binds to `127.0.0.1` only and guards every request: the `Host`
+header must be a loopback name with the bound port (DNS-rebinding defence),
+requests marked `Sec-Fetch-Site: cross-site`/`same-site` are refused, and every
+non-GET request must carry a same-origin `Origin` header and, if it has a
+body, `Content-Type: application/json`. No CORS headers are sent.
