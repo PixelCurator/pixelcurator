@@ -19,6 +19,8 @@ Assignments with confidence of at least 0.80 go to the album, 0.50 to 0.80 to `<
 
 Person-based albums read `metadata/persons_per_photo.json` (`{"<uuid>": ["<name>", …]}`). No script here writes that file; without it, those albums stay empty.
 
+Before running `06_taxonomy.py`, copy `metadata/persons_config.example.json` to `$PIXEL_ROOT/metadata/persons_config.json` and enter your own name, band members and pets, spelled as Photos.app names them.
+
 ## Requirements
 
 - macOS with a local Photos library (local previews are enough, originals are not needed)

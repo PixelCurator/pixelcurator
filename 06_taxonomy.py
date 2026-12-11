@@ -2,14 +2,13 @@
 """Stage 6: Build Yves' actual taxonomy.
 
 Rules:
-  Person-based (multi-album, from Photos face data):
-    Yves              = "Yves Vogl" in persons
-    Coven Call        = Yves Vogl + (Jason Merse | Moritz Bleif | Linda Hennen | Joel Hösterey)
-                        OR Yves Vogl + CLIP-detected "concert stage / performing band"
-    Bolle             = "Bolle"
-    Yuna              = "Yuna"
-    Ferro             = "Ferro"
-    Family & Friends  = any other named person (not Yves, not band, not pet)
+  Person-based (multi-album, from Photos face data; names come from the
+  untracked metadata/persons_config.json, see persons_config.example.json):
+    Yves              = owner_name in persons
+    Coven Call        = owner_name + any of band_members
+                        OR owner_name + CLIP-detected "concert stage / performing band"
+    <pet name>        = one album per entry in pets
+    Family & Friends  = any other named person (not owner, not band, not pet)
 
   NSFW (from existing NudeNet scores):
     Pornografie, Pornografie-unsure
@@ -53,16 +52,12 @@ PERSONS_JSON = ROOT / "metadata" / "persons_per_photo.json"
 OUT_CSV = ROOT / "metadata" / "assignments.csv"
 MULTI_CSV = ROOT / "metadata" / "multi_assignments.csv"
 CLUSTER_META = ROOT / "metadata" / "cluster_meta.json"
+PERSONS_CONFIG = ROOT / "metadata" / "persons_config.json"
 LOG_PATH = ROOT / "logs" / "06_taxonomy.log"
 
 CONF_MAIN = 0.80
 CONF_UNSURE = 0.50
 LOGIT_SCALE = 100.0
-
-# People classification
-COVEN_CALL_BAND = {"Jason Merse", "Moritz Bleif", "Linda Hennen", "Joel Hösterey"}
-PETS = {"Bolle", "Yuna", "Ferro"}
-YVES = "Yves Vogl"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,6 +65,21 @@ logging.basicConfig(
     handlers=[logging.FileHandler(LOG_PATH, mode="a"), logging.StreamHandler(sys.stdout)],
 )
 log = logging.getLogger("taxonomy")
+
+def load_persons_config(path, log):
+    """Return (owner_name, band_members, pets); all empty if the file is absent."""
+    if not path.exists():
+        log.warning(
+            "%s not found: no owner, band or pet albums; every named person "
+            "counts as Family & Friends. Copy metadata/persons_config.example.json "
+            "to create it.", path)
+        return "", set(), set()
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    return cfg.get("owner_name", ""), set(cfg.get("band_members", [])), set(cfg.get("pets", []))
+
+
+# People classification
+YVES, COVEN_CALL_BAND, PETS = load_persons_config(PERSONS_CONFIG, log)
 
 # ---------- Load data ----------
 log.info("Loading embeddings + persons...")
@@ -284,7 +294,7 @@ PRIORITY = {
     "Pornografie": 100, "Pornografie-unsure": 99,
     "Nacktheit": 95, "Nacktheit-unsure": 94,
     "Coven Call": 90,
-    "Bolle": 85, "Yuna": 85, "Ferro": 85,
+    **dict.fromkeys(PETS, 85),
     "Yves": 80,
     "Family & Friends": 70,
     "Aquarium": 60, "Terrarium": 60, "Garten": 60, "Astro": 60,
