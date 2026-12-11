@@ -20,10 +20,8 @@ import csv
 import datetime as dt
 import json
 import logging
-import os
 import subprocess
 import sys
-from pathlib import Path
 
 import config
 import corrections_log

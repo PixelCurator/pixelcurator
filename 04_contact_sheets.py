@@ -12,10 +12,8 @@ import csv
 import html
 import json
 import logging
-import os
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 import config
 import corrections_log

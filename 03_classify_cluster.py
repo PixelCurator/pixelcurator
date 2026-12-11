@@ -16,11 +16,9 @@ Remaining photos → HDBSCAN clusters (top-K by size).
 import csv
 import json
 import logging
-import os
 import sys
 import time
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import torch

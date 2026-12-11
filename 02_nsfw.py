@@ -10,10 +10,8 @@ NudeNet v3 API: NudeDetector().detect(image_path) → list of {class, score, box
 """
 import csv
 import logging
-import os
 import sys
 import time
-from pathlib import Path
 
 from nudenet import NudeDetector
 

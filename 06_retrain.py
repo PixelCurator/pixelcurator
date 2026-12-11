@@ -26,7 +26,6 @@ import csv
 import datetime as _dt
 import json
 import logging
-import os
 import subprocess
 import sys
 from collections import Counter
