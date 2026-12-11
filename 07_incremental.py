@@ -28,12 +28,14 @@ import atomic_io
 import config
 import corrections_log
 import model_tag
+import nsfw_labels
 
 ROOT = config.pixel_root()
 INV_CSV = ROOT / "metadata" / "inventory.csv"
 INBOX_CSV = ROOT / "metadata" / "inbox.csv"
 ASSIGN_CSV = ROOT / "metadata" / "assignments.csv"
 CORRECTIONS_CSV = ROOT / "metadata" / "corrections.csv"
+NSFW_CSV = ROOT / "metadata" / "nsfw_scores.csv"
 EMB_NPY = ROOT / "embeddings" / "clip_vitb32.npy"
 EMB_IDX = ROOT / "embeddings" / "clip_vitb32_uuids.json"
 
@@ -190,6 +192,38 @@ def run_detect():
         sys.exit(proc.returncode)
     log.info(f"=== Detect complete: {count} new photos written to inbox.csv ===")
     return count
+
+
+def score_nsfw(rows, detector):
+    """NudeNet-score `rows` and append them to nsfw_scores.csv like 02_nsfw.py.
+
+    Returns uuid -> NSFW album for the photos whose score overrides the topic.
+    A photo that cannot be scored is recorded as "error" and keeps its topic.
+    """
+    new_file = not NSFW_CSV.exists()
+    overrides = {}
+    with NSFW_CSV.open("a", newline="") as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(["uuid", "nsfw_label", "nsfw_confidence",
+                        "explicit_max", "nude_max", "detected"])
+        for r in rows:
+            try:
+                detections = detector.detect(r["derivative_path"])
+            except Exception as e:
+                log.warning(f"  NSFW scoring failed for {r['uuid'][:8]}: {e}")
+                w.writerow([r["uuid"], "error", "0", "0", "0", str(e)[:80]])
+                continue
+            label, conf, explicit, nude = nsfw_labels.classify(detections)
+            detected = ",".join(
+                f"{d.get('class', '')}:{float(d.get('score', 0.0)):.2f}"
+                for d in detections if float(d.get("score", 0.0)) >= 0.3)
+            w.writerow([r["uuid"], label, f"{conf:.4f}", f"{explicit:.4f}",
+                        f"{nude:.4f}", detected])
+            album = nsfw_labels.album_for(label, conf, CONF_MAIN, CONF_UNSURE)
+            if album:
+                overrides[r["uuid"]] = (album, conf)
+    return overrides
 
 
 # ── process (embed + classify) ────────────────────────────────────────────────
@@ -409,6 +443,19 @@ def run_process(regen: bool = True):
             r.setdefault("ismovie", "False")
             w.writerow(r)
 
+    # NSFW wins over the CLIP topic, as in 06_taxonomy.py. Manually sorted
+    # photos keep the user's album.
+    overrides = {}
+    to_score = [r for r in ml_inv_rows if r["uuid"] not in asg_known]
+    if to_score:
+        try:
+            from nudenet import NudeDetector
+        except ImportError as e:
+            log.error(f"Missing dependency: {e}. Run inside the venv.")
+            sys.exit(2)
+        log.info(f"  NSFW-scoring {len(to_score)} photos…")
+        overrides = score_nsfw(to_score, NudeDetector())
+
     added = 0
     with ASSIGN_CSV.open("a", newline="") as f:
         w = csv.writer(f)
@@ -429,7 +476,10 @@ def run_process(regen: bool = True):
                 album = f"{pred}-unsure"
             else:
                 album = "Diverses"
-            w.writerow([uid, album, f"{conf:.4f}", "incremental"])
+            source = "incremental"
+            if uid in overrides:
+                (album, conf), source = overrides[uid], "nsfw"
+            w.writerow([uid, album, f"{conf:.4f}", source])
             added += 1
 
     log.info(f"  Appended {added} photos to assignments.csv")
