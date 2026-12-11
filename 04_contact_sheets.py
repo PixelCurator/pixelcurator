@@ -14,6 +14,7 @@ import json
 import logging
 import sys
 from collections import defaultdict
+from urllib.parse import quote
 
 import config
 import corrections_log
@@ -1355,7 +1356,7 @@ for album, uids in main_albums:
         unsure_row_html = (
             f'<tr id="{_esc(row_id)}" style="display:none">'
             f'<td style="padding:3px 8px 3px 24px;background:#161616">'
-            f'<a href="{_esc(u_fn)}" style="color:#8ab;font-size:12px">↳ {html.escape(u_album)}</a></td>'
+            f'<a href="{_esc(quote(u_fn))}" style="color:#8ab;font-size:12px">↳ {html.escape(u_album)}</a></td>'
             f'<td style="text-align:right;padding:3px 8px;background:#161616;'
             f'font-size:12px;color:#666">{len(u_uids):,}</td>'
             f'<td style="background:#161616"></td></tr>'
@@ -1374,7 +1375,7 @@ for album, uids in main_albums:
     parts.append(
         f'<tr style="border-bottom:1px solid #222">'
         f'<td style="padding:6px 8px">{toggle}'
-        f'<a href="{_esc(fn)}" style="color:#7ac">{html.escape(album)}</a></td>'
+        f'<a href="{_esc(quote(fn))}" style="color:#7ac">{html.escape(album)}</a></td>'
         f'<td style="text-align:right;padding:6px 8px">{len(uids):,}</td>'
         f'<td style="width:52px;padding:2px 4px;text-align:right;white-space:nowrap">'
         f'{edit_btn}{merge_btn}</td></tr>'
