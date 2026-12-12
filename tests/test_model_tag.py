@@ -83,3 +83,16 @@ class TestModelConfigPin:
         fail CI here, in the fast lane, on every PR."""
         assert model_tag.MODEL_NAME == "ViT-B-32-quickgelu"
         assert model_tag.PRETRAINED == "openai"
+
+
+class TestWriteIsAtomic:
+    def test_failed_write_leaves_the_old_tag_untouched(self, tmp_path, monkeypatch):
+        emb = _fake_space(tmp_path)
+        model_tag.write_tag(emb)
+        before = model_tag.tag_path(emb).read_text()
+        monkeypatch.setattr(model_tag.atomic_io.os, "replace",
+                            lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            model_tag.write_tag(emb)
+        assert model_tag.tag_path(emb).read_text() == before
+        assert [p.name for p in tmp_path.iterdir() if p.suffix == ".tmp"] == []

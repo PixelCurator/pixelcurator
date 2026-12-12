@@ -1368,7 +1368,8 @@ for album, uids in main_albums:
     edit_btn = (f'<button class="rename-btn" data-album="{esc}" title="Rename album" '
                 f'style="background:none;border:none;color:#555;cursor:pointer;'
                 f'padding:2px 3px;font-size:12px;line-height:1">✏️</button>')
-    merge_btn = (f'<button class="merge-btn" data-album="{esc}" title="Merge into another album" '
+    has_unsure = ' data-has-unsure="1"' if album in unsure_by_main else ""
+    merge_btn = (f'<button class="merge-btn" data-album="{esc}"{has_unsure} title="Merge into another album" '
                  f'style="background:none;border:none;color:#555;cursor:pointer;'
                  f'padding:2px 3px;font-size:12px;line-height:1">⊕</button>')
 
@@ -1443,7 +1444,7 @@ function startMerge(albumName, btn) {
   sel.onchange = () => {
     const target = sel.value;
     if (!target) return;
-    const hasUnsure = document.getElementById('ur-' + albumName.replace(/ /g,'_').replace(/[^a-zA-Z0-9_()]/g,'_'));
+    const hasUnsure = btn.dataset.hasUnsure === '1';
     const unsureNote = hasUnsure ? `\\n${albumName}-unsure → ${target}-unsure` : '';
     if (confirm(`Merge "${albumName}" into "${target}"?${unsureNote}\\n\\nAll photos will be moved. "${albumName}" will be removed. This cannot be undone easily.`)) {
       doMerge(albumName, target, sel);

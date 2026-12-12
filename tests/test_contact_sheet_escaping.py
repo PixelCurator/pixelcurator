@@ -135,3 +135,13 @@ def test_inbox_batch_select_uses_option(index_html):
     assert "new Option(a, a)" in index_html
     assert "<option value=\"${{a}}\">" not in index_html
     assert "<option value=\"${a}\">" not in index_html
+
+
+def test_merge_button_flags_albums_with_an_unsure_sibling(index_html):
+    """The merge dialog reads data-has-unsure instead of rebuilding the unsure
+    row id with a second, differently-sanitising JavaScript copy (#83)."""
+    buttons = {a["data-album"]: a for t, a in _parse(index_html).attrs
+               if t == "button" and "merge-btn" in a.get("class", "")}
+    assert buttons["O'Brien"].get("data-has-unsure") == "1"
+    assert "data-has-unsure" not in buttons["a<b>c"]
+    assert "getElementById('ur-'" not in index_html

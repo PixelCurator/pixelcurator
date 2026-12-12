@@ -214,13 +214,35 @@ def reload_corrections():
         corrections.update(load_corrections_from_csv(CORRECTIONS))
 
 
+_sheets_lock = threading.Lock()
+
+
+def _run_sheets():
+    """Run 04_contact_sheets.py. Returns None on success, else an error string.
+
+    Serialised: two regenerations (the background one after a move to Thrash
+    plus a request-driven one) must not write the same files at once."""
+    with _sheets_lock:
+        try:
+            proc = subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
+                                  capture_output=True, text=True, timeout=120)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            err = f"contact sheet regeneration failed: {e}"
+        else:
+            if proc.returncode == 0:
+                return None
+            tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+            err = f"contact sheet regeneration failed (exit {proc.returncode}): {tail[0]}"
+    sys.stderr.write(err + "\n")
+    return err
+
+
 def _regenerate_sheets(stale_albums=()):
     for name in stale_albums:
         stale = REVIEW / (_safe_fn(name) + ".html")
         if stale.exists():
             stale.unlink()
-    subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                   capture_output=True, timeout=120)
+    return _run_sheets()
 
 
 def _merge_map(source: str, target: str) -> dict:
@@ -246,9 +268,12 @@ def merge_albums(source: str, target: str) -> dict:
     rows = _rewrite_csv(CORRECTIONS, mutate)
     reload_state()
     reload_corrections()
-    _regenerate_sheets(name_map)
-    return {"source": source, "target": target,
+    err = _regenerate_sheets(name_map)
+    data = {"source": source, "target": target,
             "affected_uuids": uuids, "correction_rows": rows}
+    if err:
+        data["sheets_error"] = err  # reported to the caller, not part of the undo entry
+    return data
 
 
 def unmerge_albums(data: dict):
@@ -263,7 +288,7 @@ def unmerge_albums(data: dict):
     _rewrite_csv(CORRECTIONS, mutate)
     reload_state()
     reload_corrections()
-    _regenerate_sheets()
+    return _regenerate_sheets()
 
 
 def _merge_entry(data: dict, prefix: str = "") -> dict:
@@ -271,8 +296,15 @@ def _merge_entry(data: dict, prefix: str = "") -> dict:
         "type": "merge",
         "desc": (f"{prefix}Merged '{data['source']}' → '{data['target']}' "
                  f"({len(data['affected_uuids'])} photos)"),
-        "data": data,
+        "data": {k: v for k, v in data.items() if k != "sheets_error"},
     }
+
+
+def _with_sheets_error(payload: dict, err) -> dict:
+    """Add `sheets_error` to a JSON response when sheet regeneration failed."""
+    if err:
+        payload["sheets_error"] = err
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -527,9 +559,10 @@ class Handler(BaseHTTPRequestHandler):
                         reload_state()
                     if mode == "--detect" and count > 0:
                         # Regenerate index.html so inline inbox grid reflects new photos
-                        subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                                       capture_output=True, timeout=120)
-                    payload = json.dumps({"type": "done", "count": count})
+                        sheets_err = _run_sheets()
+                    else:
+                        sheets_err = None
+                    payload = json.dumps(_with_sheets_error({"type": "done", "count": count}, sheets_err))
                 else:
                     payload = json.dumps({"type": "error", "msg": f"exit {proc.returncode}"})
                 self.wfile.write(f"data: {payload}\n\n".encode())
@@ -614,8 +647,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # Thrash.html / Inbox.html: regenerate on-demand if missing
         if not target.exists() and target.name in ("Thrash.html", "Inbox.html"):
-            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                           capture_output=True, timeout=120)
+            _run_sheets()
             # If still missing after regen (Thrash empty / inbox empty), redirect to index
             if not target.exists():
                 self.send_response(302)
@@ -703,24 +735,27 @@ class Handler(BaseHTTPRequestHandler):
                 for old in name_map:
                     stale = REVIEW / (_safe_fn(old) + ".html")
                     if stale.exists(): stale.unlink()
-                subprocess.run([sys.executable, config.script("04_contact_sheets.py")], capture_output=True, timeout=120)
+                sheets_err = _run_sheets()
                 dst_stack.append({
                     "type": "rename",
                     "desc": ("↩ " if is_undo else "↪ ") + action["desc"],
                     "data": action["data"],
                 })
-                self._json({"ok": True, "type": "rename", "map": name_map}); return
+                self._json(_with_sheets_error(
+                    {"ok": True, "type": "rename", "map": name_map}, sheets_err)); return
 
             elif action["type"] == "merge":
                 data = action["data"]
                 if is_undo:
-                    unmerge_albums(data)
+                    sheets_err = unmerge_albums(data)
                     dst_stack.append(_merge_entry(data, "↩ "))
-                    self._json({"ok": True, "type": "merge_undo",
-                                "restored": len(data["affected_uuids"])}); return
-                dst_stack.append(_merge_entry(
-                    merge_albums(data["source"], data["target"]), "↪ "))
-                self._json({"ok": True, "type": "merge_redo"}); return
+                    self._json(_with_sheets_error(
+                        {"ok": True, "type": "merge_undo",
+                         "restored": len(data["affected_uuids"])}, sheets_err)); return
+                redone = merge_albums(data["source"], data["target"])
+                dst_stack.append(_merge_entry(redone, "↪ "))
+                self._json(_with_sheets_error(
+                    {"ok": True, "type": "merge_redo"}, redone.get("sheets_error"))); return
 
             self._json({"ok": False, "error": f"Unknown action type: {action['type']}"}); return
 
@@ -747,11 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                 _redo_stack.clear()
             # If trashed, regenerate sheets in background so Thrash.html is ready
             if album == "Thrash" and changes:
-                threading.Thread(
-                    target=lambda: subprocess.run(
-                        [sys.executable, config.script("04_contact_sheets.py")],
-                        capture_output=True, timeout=120),
-                    daemon=True).start()
+                threading.Thread(target=_run_sheets, daemon=True).start()
             self._json({"ok": True, "count": len(changes), "album": album}); return
 
         # Test-only endpoint: reloads corrections from CSV + clears undo/redo.
@@ -798,8 +829,9 @@ class Handler(BaseHTTPRequestHandler):
             data = merge_albums(source, target)
             _undo_stack.append(_merge_entry(data))
             _redo_stack.clear()
-            self._json({"ok": True, "merged": len(data["affected_uuids"]),
-                        "map": _merge_map(source, target)}); return
+            self._json(_with_sheets_error(
+                {"ok": True, "merged": len(data["affected_uuids"]),
+                 "map": _merge_map(source, target)}, data.get("sheets_error"))); return
 
         if self.path == "/api/rename-album":
             body = self._read_body()
@@ -817,8 +849,9 @@ class Handler(BaseHTTPRequestHandler):
                 data = merge_albums(old_name, canonical)
                 _undo_stack.append(_merge_entry(data))
                 _redo_stack.clear()
-                self._json({"ok": True, "action": "merged", "target": canonical,
-                            "merged": len(data["affected_uuids"])}); return
+                self._json(_with_sheets_error(
+                    {"ok": True, "action": "merged", "target": canonical,
+                     "merged": len(data["affected_uuids"])}, data.get("sheets_error"))); return
             # Record undo BEFORE applying the rename
             _undo_stack.append({
                 "type": "rename",
@@ -843,9 +876,9 @@ class Handler(BaseHTTPRequestHandler):
             for old in name_map:
                 stale = REVIEW / (_safe_fn(old) + ".html")
                 if stale.exists(): stale.unlink()
-            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                           capture_output=True, timeout=120)
-            self._json({"ok": True, "renamed": renamed, "map": name_map}); return
+            sheets_err = _run_sheets()
+            self._json(_with_sheets_error(
+                {"ok": True, "renamed": renamed, "map": name_map}, sheets_err)); return
 
         if self.path == "/api/empty-thrash":
             body = self._read_body()
@@ -942,10 +975,10 @@ class Handler(BaseHTTPRequestHandler):
                             "ismovie": "False",
                         })
             # Regenerate sheets to remove deleted photos from all views
-            subprocess.run([sys.executable, config.script("04_contact_sheets.py")],
-                           capture_output=True, timeout=120)
-            self._json({"ok": True, "deleted": len(thrash_uids), "failed": failed,
-                        "message": message}); return
+            sheets_err = _run_sheets()
+            self._json(_with_sheets_error(
+                {"ok": True, "deleted": len(thrash_uids), "failed": failed,
+                 "message": message}, sheets_err)); return
 
         self.send_error(404)
 
