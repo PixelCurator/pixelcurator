@@ -164,21 +164,33 @@ for i, uid in enumerate(uuids):
     nlabel, nconf = nsfw.get(uid, ("safe", 0.0))
     if nlabel == "explicit":
         if nconf >= CONF_MAIN:
-            assignments[uid] = ("Pornografie", nconf, "nsfw", -1); nsfw_main += 1; continue
+            assignments[uid] = ("Pornografie", nconf, "nsfw", -1)
+            nsfw_main += 1
+            continue
         if nconf >= CONF_UNSURE:
-            assignments[uid] = ("Pornografie-unsure", nconf, "nsfw", -1); nsfw_unsure += 1; continue
+            assignments[uid] = ("Pornografie-unsure", nconf, "nsfw", -1)
+            nsfw_unsure += 1
+            continue
     elif nlabel == "nude":
         if nconf >= CONF_MAIN:
-            assignments[uid] = ("Nacktheit", nconf, "nsfw", -1); nsfw_main += 1; continue
+            assignments[uid] = ("Nacktheit", nconf, "nsfw", -1)
+            nsfw_main += 1
+            continue
         if nconf >= CONF_UNSURE:
-            assignments[uid] = ("Nacktheit-unsure", nconf, "nsfw", -1); nsfw_unsure += 1; continue
+            assignments[uid] = ("Nacktheit-unsure", nconf, "nsfw", -1)
+            nsfw_unsure += 1
+            continue
 
     # CLIP seed
     p = seed_top_p[i]
     if p >= CONF_MAIN:
-        assignments[uid] = (seed_names[seed_top_idx[i]], float(p), "clip-seed", -1); clip_main += 1; continue
+        assignments[uid] = (seed_names[seed_top_idx[i]], float(p), "clip-seed", -1)
+        clip_main += 1
+        continue
     if p >= CONF_UNSURE:
-        assignments[uid] = (f"{seed_names[seed_top_idx[i]]}-unsure", float(p), "clip-seed", -1); clip_unsure += 1; continue
+        assignments[uid] = (f"{seed_names[seed_top_idx[i]]}-unsure", float(p), "clip-seed", -1)
+        clip_unsure += 1
+        continue
 
     unassigned += 1
     unassigned_uuids.append(uid)

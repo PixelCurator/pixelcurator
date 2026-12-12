@@ -11,15 +11,13 @@ select = ["E4", "E7", "E9", "F"]
 # other rule, or of the same rule in another file, still fail CI. Burn this
 # list down by fixing a file and deleting its entry; do not add entries.
 [lint.per-file-ignores]
-# E702/E701: compact one-line `a = 1; b = 2` / `if x: y` style (12 + 12 + 33 + 3)
-"03_classify_cluster.py" = ["E702"]
+# E702/E701: compact one-line `a = 1; b = 2` / `if x: y` style
 "server.py" = [
     "E701",  # 12
     "E702",  # 33
     "E741",  # 2: ambiguous name `l`
     "F841",  # 1: unused local; removing it needs a review of side effects
 ]
-"tests/test_data_integrity.py" = ["E702"]
 # F841: unused assignment whose right-hand side may have side effects
 # (e.g. a PhotosDB handle), so not auto-removed.
 "05_write_albums.py" = ["F841"]

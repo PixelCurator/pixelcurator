@@ -99,7 +99,10 @@ def test_concurrent_append_and_rewrite_loses_nothing(srv):
             srv._remap_albums(srv.CORRECTIONS, "new_album", {"nope": "nope2"})
 
     t1, t2 = threading.Thread(target=appender), threading.Thread(target=rewriter)
-    t2.start(); t1.start(); t1.join(); t2.join()
+    t2.start()
+    t1.start()
+    t1.join()
+    t2.join()
     with srv.CORRECTIONS.open() as f:
         rows = list(csv.DictReader(f))
     assert [r["new_album"] for r in rows] == [f"Album{i}" for i in range(n)]

@@ -18,6 +18,8 @@ must be re-embedded (or manually tagged), never silently adopted.
 import json
 from pathlib import Path
 
+import atomic_io
+
 # OpenAI CLIP weights were trained with the QuickGELU activation; the plain
 # "ViT-B-32" config paired with pretrained="openai" is a documented
 # accuracy-degrading mismatch (open_clip README, mlfoundations/open_clip;
@@ -45,8 +47,9 @@ def read_tag(emb_path: Path) -> dict | None:
 
 
 def write_tag(emb_path: Path) -> None:
-    tag_path(emb_path).write_text(
-        json.dumps({"model": MODEL_NAME, "pretrained": PRETRAINED})
+    atomic_io.atomic_write_text(
+        tag_path(emb_path),
+        json.dumps({"model": MODEL_NAME, "pretrained": PRETRAINED}),
     )
 
 
