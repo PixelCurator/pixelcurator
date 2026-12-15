@@ -15,6 +15,7 @@ import time
 
 from nudenet import NudeDetector
 
+import atomic_io
 import config
 import nsfw_labels
 
@@ -51,12 +52,15 @@ if CSV_OUT.exists():
         done_uuids = {r["uuid"] for r in csv.DictReader(f)}
     log.info(f"  resume: {len(done_uuids)} already scored")
 
-mode = "a" if done_uuids else "w"
+HEADER = ["uuid", "nsfw_label", "nsfw_confidence", "explicit_max", "nude_max", "detected"]
+FLUSH_EVERY = 200
 err_f = ERR_PATH.open("a")
-out_f = CSV_OUT.open(mode, newline="")
-w = csv.writer(out_f)
-if not done_uuids:
-    w.writerow(["uuid", "nsfw_label", "nsfw_confidence", "explicit_max", "nude_max", "detected"])
+pending: list = []
+
+
+def flush() -> None:
+    atomic_io.append_csv_rows(CSV_OUT, pending, header=HEADER)
+    pending.clear()
 
 t_start = time.time()
 todo = [r for r in rows if r["uuid"] not in done_uuids]
@@ -73,21 +77,23 @@ for i, row in enumerate(todo):
         ]
         label, conf, explicit_max, nude_max = nsfw_labels.classify(detections)
 
-        w.writerow([row["uuid"], label, f"{conf:.4f}", f"{explicit_max:.4f}", f"{nude_max:.4f}", ",".join(detected_strs)])
+        pending.append([row["uuid"], label, f"{conf:.4f}", f"{explicit_max:.4f}", f"{nude_max:.4f}", ",".join(detected_strs)])
     except Exception as e:
         fails += 1
         err_f.write(f"{row['uuid']}\t{row['derivative_path']}\t{e}\n")
         err_f.flush()
-        w.writerow([row["uuid"], "error", "0", "0", "0", str(e)[:80]])
+        pending.append([row["uuid"], "error", "0", "0", "0", str(e)[:80]])
+
+    if (i + 1) % FLUSH_EVERY == 0:
+        flush()
 
     if (i + 1) % 1000 == 0:
-        out_f.flush()
         elapsed = time.time() - t_start
         rate = (i + 1) / elapsed
         eta_min = (len(todo) - i - 1) / max(rate, 1e-9) / 60
         log.info(f"  progress {i+1}/{len(todo)}  rate {rate:.1f} img/s  eta {eta_min:.0f} min  fails {fails}")
 
-out_f.close()
+flush()
 err_f.close()
 elapsed = time.time() - t_start
 log.info(f"DONE. scanned {len(todo)}, fails {fails}, {elapsed/60:.1f} min")

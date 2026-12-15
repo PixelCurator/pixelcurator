@@ -40,6 +40,7 @@ import numpy as np
 import torch
 import open_clip
 
+import atomic_io
 import config
 import model_tag
 import nsfw_labels
@@ -83,8 +84,8 @@ YVES, COVEN_CALL_BAND, PETS = load_persons_config(PERSONS_CONFIG, log)
 
 # ---------- Load data ----------
 log.info("Loading embeddings + persons...")
-emb = np.load(EMB_PATH).astype(np.float32)
-uuids = json.loads(IDX_PATH.read_text())
+emb, uuids = atomic_io.load_pair(EMB_PATH, np.load, IDX_PATH)
+emb = emb.astype(np.float32)
 emb = emb / (np.linalg.norm(emb, axis=1, keepdims=True) + 1e-9)
 # Optional: {uuid: [person names]}. Nothing in this repo writes it.
 if PERSONS_JSON.exists():
@@ -321,7 +322,9 @@ log.info("Writing assignments + multi_assignments...")
 primary_counts = Counter()
 membership_counts = Counter()
 
-with OUT_CSV.open("w", newline="") as fpri, MULTI_CSV.open("w", newline="") as fmul:
+with atomic_io.locked(OUT_CSV), \
+        atomic_io.atomic_write(OUT_CSV, "w", newline="") as fpri, \
+        atomic_io.atomic_write(MULTI_CSV, "w", newline="") as fmul:
     wp = csv.writer(fpri)
     wp.writerow(["uuid", "album", "confidence", "source", "cluster_id"])
     wm = csv.writer(fmul)
