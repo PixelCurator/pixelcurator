@@ -21,6 +21,7 @@ import logging
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -245,21 +246,28 @@ def run_process(regen: bool = True):
                    if r["uuid"] in manual_album and manual_album[r["uuid"]] not in SKIP_ALBUMS]
     thrash_rows = [r for r in all_with_path
                    if manual_album.get(r["uuid"]) in SKIP_ALBUMS]
-    todo_all = [r for r in all_with_path if r["uuid"] not in manual_album]
+    # Manually sorted photos are embedded and NSFW-scored like every other
+    # photo (they are training samples); only the classifier skips them.
+    todo_all = [r for r in all_with_path
+                if manual_album.get(r["uuid"]) not in SKIP_ALBUMS]
     # Dedupe against the embedding index: a crash between the embedding write
     # and the inventory append must not re-embed (and duplicate) the uuid.
     todo, already_embedded = split_already_embedded(todo_all, _load_index_uuids())
     if already_embedded:
         log.info(f"  {len(already_embedded)} already embedded (crash recovery) — "
                  "reusing stored embeddings")
+    # A manually sorted photo is committed even if its preview cannot be read.
+    todo = [r for r in todo
+            if r["uuid"] not in manual_album or Path(r["derivative_path"]).exists()]
+    ml_todo = any(r["uuid"] not in manual_album for r in todo)
     log.info(f"  {len(manual_rows)} manually sorted (keeping user assignment)")
     log.info(f"  {len(thrash_rows)} trashed (skipped — use Empty Trash to delete)")
-    log.info(f"  {len(todo)} photos to embed + classify with ML")
+    log.info(f"  {len(todo)} photos to embed")
     if not manual_rows and not todo and not already_embedded:
         log.info("  Nothing to commit.")
         return
 
-    # Load CLIP model + embed (only for ML photos; manual ones skip this)
+    # Load CLIP model + embed
     new_emb_arr = None
     new_uuids: list = []
     if todo:
@@ -268,9 +276,14 @@ def run_process(regen: bool = True):
             import open_clip
             from PIL import Image
         except ImportError as e:
-            log.error(f"Missing dependency: {e}. Run inside the venv.")
-            sys.exit(2)
+            if ml_todo:
+                log.error(f"Missing dependency: {e}. Run inside the venv.")
+                sys.exit(2)
+            # Nothing to classify: commit now, 01_embed.py embeds them later.
+            log.warning(f"  Missing dependency: {e}. Committing without embeddings.")
+            todo = []
 
+    if todo:
         # Guard BEFORE loading CLIP: this path appends to the existing .npy,
         # so a stored space from a different model config must hard-fail here,
         # not silently mix spaces (#38).
@@ -316,8 +329,6 @@ def run_process(regen: bool = True):
             log.info(f"  Embedded {len(new_uuids)} photos ({failed} failed)")
         else:
             log.warning("  No ML embeddings generated")
-    else:
-        log.info("  All inbox photos manually sorted — skipping CLIP embedding")
 
     # Load existing embeddings + append new ML embeddings (deduped)
     if new_emb_arr is not None:
@@ -346,6 +357,7 @@ def run_process(regen: bool = True):
     new_uuids = list(dict.fromkeys(
         list(new_uuids) + [r["uuid"] for r in already_embedded
                            if r["uuid"] in uuid_to_idx]))
+    new_uuids = [u for u in new_uuids if u not in manual_album]  # ML photos only
     new_emb_arr = (combined_emb[[uuid_to_idx[u] for u in new_uuids]]
                    if new_uuids else None)
 
@@ -445,14 +457,20 @@ def run_process(regen: bool = True):
     # photos keep the user's album.
     overrides = {}
     to_score = [r for r in ml_inv_rows if r["uuid"] not in asg_known]
+    needs_score = bool(to_score)
+    to_score += [r for r in manual_rows
+                 if r["uuid"] not in asg_known and Path(r["derivative_path"]).exists()]
     if to_score:
         try:
             from nudenet import NudeDetector
         except ImportError as e:
-            log.error(f"Missing dependency: {e}. Run inside the venv.")
-            sys.exit(2)
-        log.info(f"  NSFW-scoring {len(to_score)} photos…")
-        overrides = score_nsfw(to_score, NudeDetector())
+            if needs_score:
+                log.error(f"Missing dependency: {e}. Run inside the venv.")
+                sys.exit(2)
+            log.warning(f"  Missing dependency: {e}. Manually sorted photos not NSFW-scored.")
+        else:
+            log.info(f"  NSFW-scoring {len(to_score)} photos…")
+            overrides = score_nsfw(to_score, NudeDetector())
 
     new_rows = []
     # Manually sorted: commit with their chosen album, conf=1.0
