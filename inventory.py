@@ -7,6 +7,7 @@ import osxphotos
 
 import atomic_io
 import config
+import persons
 
 OUT_CSV = config.pixel_root() / "metadata" / "inventory.csv"
 OUT_CSV.parent.mkdir(parents=True, exist_ok=True)
@@ -26,6 +27,8 @@ stats = {
     "no_local_anything": 0,
 }
 
+found_persons = {}
+
 with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="") as f:
     w = csv.writer(f)
     w.writerow([
@@ -35,6 +38,7 @@ with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="")
         "uti_original", "isphoto", "ismovie",
     ])
     for i, p in enumerate(photos):
+        found_persons[p.uuid] = p.persons
         stats["total"] += 1
         has_orig = (p.path is not None) and os.path.exists(p.path)
         derivs = p.path_derivatives or []
@@ -71,6 +75,8 @@ with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="")
         if (i + 1) % 5000 == 0:
             print(f"  ...processed {i+1}", flush=True)
 
+named = persons.save(OUT_CSV.parent / persons.FILE_NAME, found_persons, merge=False)
+
 print("\n=== INVENTORY ===")
 print(f"Total:                 {stats['total']}")
 print(f"Local original:        {stats['has_local_original']} ({stats['has_local_original']*100/stats['total']:.1f}%)")
@@ -78,3 +84,4 @@ print(f"Local derivative:      {stats['has_local_derivative']} ({stats['has_loca
 print(f"No local anything:     {stats['no_local_anything']} ({stats['no_local_anything']*100/stats['total']:.1f}%)")
 print(f"Derivative size total: {stats['derivative_total_bytes']/1e9:.2f} GB")
 print(f"CSV written:           {OUT_CSV}")
+print(f"Photos with names:     {named}")
