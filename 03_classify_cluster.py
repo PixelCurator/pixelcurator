@@ -24,6 +24,7 @@ import numpy as np
 import torch
 import open_clip
 
+import atomic_io
 import config
 import model_tag
 from sklearn.cluster import MiniBatchKMeans
@@ -51,8 +52,8 @@ log = logging.getLogger("classify")
 
 # ---------- Load embeddings ----------
 log.info("Loading CLIP embeddings...")
-emb = np.load(EMB_PATH).astype(np.float32)
-uuids = json.loads(IDX_PATH.read_text())
+emb, uuids = atomic_io.load_pair(EMB_PATH, np.load, IDX_PATH)
+emb = emb.astype(np.float32)
 log.info(f"  embeddings: {emb.shape}  uuids: {len(uuids)}")
 assert emb.shape[0] == len(uuids)
 

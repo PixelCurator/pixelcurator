@@ -68,12 +68,11 @@ if MULTI.exists():
 # Empty seed albums (created always, populated by user via UI)
 empty_seeds = []
 if EMPTY_TXT.exists():
-    empty_seeds = [l.strip() for l in EMPTY_TXT.read_text().splitlines() if l.strip()]
+    empty_seeds = [line.strip() for line in EMPTY_TXT.read_text().splitlines() if line.strip()]
 
 # Initialize corrections file
 if not CORRECTIONS.exists():
-    with CORRECTIONS.open("w", newline="") as f:
-        csv.writer(f).writerow(["uuid", "new_album", "timestamp", "source"])
+    atomic_io.append_csv_rows(CORRECTIONS, [], header=["uuid", "new_album", "timestamp", "source"])
 
 # Shared by the boot path below and the /api/test-reset handler -- these used
 # to be two hand-maintained copies of the same replay loop (unified by #32),
@@ -95,8 +94,7 @@ if INBOX.exists():
 
 # Embeddings for similarity
 print("Loading embeddings...", flush=True)
-emb = np.load(EMB)
-uuids_emb = json.loads(IDX.read_text())
+emb, uuids_emb = atomic_io.load_pair(EMB, np.load, IDX)
 uuid_to_idx = {u: i for i, u in enumerate(uuids_emb)}
 print(f"  {emb.shape} loaded", flush=True)
 
@@ -152,8 +150,8 @@ def apply_correction(uid: str, album: str, source: str = "manual") -> str:
     restores a stale album."""
     with _lock:
         prev = current_album(uid)
-        with CORRECTIONS.open("a", newline="") as f:
-            csv.writer(f).writerow([uid, album, dt.datetime.now(dt.UTC).isoformat(), source])
+        atomic_io.append_csv_rows(
+            CORRECTIONS, [[uid, album, dt.datetime.now(dt.UTC).isoformat(), source]])
         corrections[uid] = album
     return prev
 
@@ -163,7 +161,7 @@ def _rewrite_csv(path: Path, mutate):
     atomically write the result back -- all under _lock, so a concurrent
     apply_correction append cannot be lost between the read and the rename.
     Returns whatever `mutate` returns."""
-    with _lock:
+    with _lock, atomic_io.locked(path):
         with path.open() as f:
             reader = csv.DictReader(f)
             fields = reader.fieldnames
@@ -450,7 +448,8 @@ class Handler(BaseHTTPRequestHandler):
 
         # API
         if path == "/api/albums":
-            self._json(all_albums()); return
+            self._json(all_albums())
+            return
         if path == "/api/current":
             uid = query.get("uuid", "")
             self._json({
@@ -458,7 +457,8 @@ class Handler(BaseHTTPRequestHandler):
                 "album": current_album(uid),
                 "corrected": uid in corrections,
                 "all_memberships": multi_memberships.get(uid, []),
-            }); return
+            })
+            return
         if path == "/api/similar":
             uid = query.get("uuid", "")
             try:
@@ -466,14 +466,18 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 n = 0
             if n < 1:
-                self._json({"error": "n must be a positive integer"}, 400); return
+                self._json({"error": "n must be a positive integer"}, 400)
+                return
             res = find_similar(uid, n)
-            self._json({"uuid": uid, "similar": [{"uuid": u, "score": s, "album": current_album(u)} for u, s in res]}); return
+            self._json({"uuid": uid, "similar": [{"uuid": u, "score": s, "album": current_album(u)} for u, s in res]})
+            return
         if path == "/api/corrections":
-            self._json(corrections); return
+            self._json(corrections)
+            return
         if path == "/api/thrash-count":
             n = sum(1 for v in corrections.values() if v == "Thrash")
-            self._json({"count": n}); return
+            self._json({"count": n})
+            return
         if path == "/api/undo-status":
             self._json({
                 "can_undo": bool(_undo_stack),
@@ -482,7 +486,8 @@ class Handler(BaseHTTPRequestHandler):
                 "redo_desc": _redo_stack[-1]["desc"] if _redo_stack else None,
                 "undo_count": len(_undo_stack),
                 "redo_count": len(_redo_stack),
-            }); return
+            })
+            return
         if path == "/api/retrain-status":
             _skip = {"Thrash", "_test_"}
             total = sum(1 for v in corrections.values() if v not in _skip)
@@ -494,7 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 ts = info.get("timestamp")
             else:
                 used, ts = 0, None
-            self._json({"total": total, "new_since_retrain": max(0, total - used), "last_retrain": ts}); return
+            self._json({"total": total, "new_since_retrain": max(0, total - used), "last_retrain": ts})
+            return
 
         if path == "/api/inbox-count":
             inbox = ROOT / "metadata" / "inbox.csv"
@@ -512,7 +518,8 @@ class Handler(BaseHTTPRequestHandler):
                         if uid not in corrections:
                             unsorted += 1
             self._json({"count": unsorted, "total": total,
-                        "sorted": total - unsorted}); return
+                        "sorted": total - unsorted})
+            return
 
         if path in ("/api/inbox-detect-stream", "/api/inbox-process-stream"):
             mode = "--detect" if path == "/api/inbox-detect-stream" else "--process"
@@ -625,7 +632,8 @@ class Handler(BaseHTTPRequestHandler):
             uid = path[5:]
             p = path_by_uuid.get(uid)
             if not p:
-                self.send_error(404); return
+                self.send_error(404)
+                return
             try:
                 self._serve_bytes(Path(p).read_bytes(), "image/jpeg", cache=True)
             except Exception:
@@ -640,7 +648,8 @@ class Handler(BaseHTTPRequestHandler):
             # Strip the slashes after decoding: "%2F..." must stay inside REVIEW.
             rel = unquote(path).lstrip("/")
             if ".." in rel:
-                self.send_error(403); return
+                self.send_error(403)
+                return
             target = REVIEW / rel
             if not target.exists() and target.suffix == "":
                 target = target.with_suffix(".html")
@@ -689,7 +698,8 @@ class Handler(BaseHTTPRequestHandler):
                 # pop() of the maxlen-1 deque raises into a 500.
                 action = src_stack.pop()
             except IndexError:
-                self._json({"ok": False, "error": "Nothing to " + ("undo" if is_undo else "redo")}); return
+                self._json({"ok": False, "error": "Nothing to " + ("undo" if is_undo else "redo")})
+                return
             if action["type"] in ("rename", "merge") and not self._take_pipeline(
                     on_busy=lambda: src_stack.append(action)):  # busy: put it back untouched
                 return
@@ -705,8 +715,7 @@ class Handler(BaseHTTPRequestHandler):
                         # prev was "" (inbox photo, no prior album) → tombstone = back to unsorted
                         with _lock:
                             ts = dt.datetime.now(dt.UTC).isoformat()
-                            with CORRECTIONS.open("a", newline="") as f:
-                                csv.writer(f).writerow([ch["uuid"], "", ts, tag])
+                            atomic_io.append_csv_rows(CORRECTIONS, [[ch["uuid"], "", ts, tag]])
                             corrections.pop(ch["uuid"], None)
                     # Keep original prev/new semantics so the reverse-action
                     # (redo after undo, or undo after redo) applies the right album.
@@ -717,7 +726,8 @@ class Handler(BaseHTTPRequestHandler):
                     "desc": ("↩ " if is_undo else "↪ ") + action["desc"],
                     "changes": rev_changes,
                 })
-                self._json({"ok": True, "type": "reassign", "reverted": len(rev_changes)}); return
+                self._json({"ok": True, "type": "reassign", "reverted": len(rev_changes)})
+                return
 
             elif action["type"] == "rename":
                 rev_old = action["data"]["new_name"] if is_undo else action["data"]["old_name"]
@@ -729,12 +739,15 @@ class Handler(BaseHTTPRequestHandler):
                 _remap_albums(CORRECTIONS, "new_album", name_map)
                 with _lock:
                     for uid in list(assigned):
-                        if assigned[uid] in name_map: assigned[uid] = name_map[assigned[uid]]
+                        if assigned[uid] in name_map:
+                            assigned[uid] = name_map[assigned[uid]]
                     for uid in list(corrections):
-                        if corrections[uid] in name_map: corrections[uid] = name_map[corrections[uid]]
+                        if corrections[uid] in name_map:
+                            corrections[uid] = name_map[corrections[uid]]
                 for old in name_map:
                     stale = REVIEW / (_safe_fn(old) + ".html")
-                    if stale.exists(): stale.unlink()
+                    if stale.exists():
+                        stale.unlink()
                 sheets_err = _run_sheets()
                 dst_stack.append({
                     "type": "rename",
@@ -742,7 +755,8 @@ class Handler(BaseHTTPRequestHandler):
                     "data": action["data"],
                 })
                 self._json(_with_sheets_error(
-                    {"ok": True, "type": "rename", "map": name_map}, sheets_err)); return
+                    {"ok": True, "type": "rename", "map": name_map}, sheets_err))
+                return
 
             elif action["type"] == "merge":
                 data = action["data"]
@@ -751,22 +765,27 @@ class Handler(BaseHTTPRequestHandler):
                     dst_stack.append(_merge_entry(data, "↩ "))
                     self._json(_with_sheets_error(
                         {"ok": True, "type": "merge_undo",
-                         "restored": len(data["affected_uuids"])}, sheets_err)); return
+                         "restored": len(data["affected_uuids"])}, sheets_err))
+                    return
                 redone = merge_albums(data["source"], data["target"])
                 dst_stack.append(_merge_entry(redone, "↪ "))
                 self._json(_with_sheets_error(
-                    {"ok": True, "type": "merge_redo"}, redone.get("sheets_error"))); return
+                    {"ok": True, "type": "merge_redo"}, redone.get("sheets_error")))
+                return
 
-            self._json({"ok": False, "error": f"Unknown action type: {action['type']}"}); return
+            self._json({"ok": False, "error": f"Unknown action type: {action['type']}"})
+            return
 
         if self.path == "/api/reassign":
             body = self._read_body()
             album = body.get("new_album", "").strip()
             if not album:
-                self._json({"error": "new_album required"}, 400); return
+                self._json({"error": "new_album required"}, 400)
+                return
             uids = body.get("uuids") or ([body["uuid"]] if "uuid" in body else [])
             if not isinstance(uids, list) or not all(isinstance(u, str) for u in uids):
-                self._json({"error": "uuids must be a list of strings"}, 400); return
+                self._json({"error": "uuids must be a list of strings"}, 400)
+                return
             src = body.get("source", "manual")
             changes = []
             for u in uids:
@@ -783,7 +802,8 @@ class Handler(BaseHTTPRequestHandler):
             # If trashed, regenerate sheets in background so Thrash.html is ready
             if album == "Thrash" and changes:
                 threading.Thread(target=_run_sheets, daemon=True).start()
-            self._json({"ok": True, "count": len(changes), "album": album}); return
+            self._json({"ok": True, "count": len(changes), "album": album})
+            return
 
         # Test-only endpoint: reloads corrections from CSV + clears undo/redo.
         # Only available when PIXEL_TEST_MODE=1 is set in the environment.
@@ -793,19 +813,21 @@ class Handler(BaseHTTPRequestHandler):
                 corrections.update(load_corrections_from_csv(CORRECTIONS))
                 _undo_stack.clear()
                 _redo_stack.clear()
-            self._json({"ok": True, "corrections": len(corrections)}); return
+            self._json({"ok": True, "corrections": len(corrections)})
+            return
 
         if self.path == "/api/restore":
             body = self._read_body()
             uid = body.get("uuid", "").strip()
             if not uid:
-                self._json({"error": "uuid required"}, 400); return
+                self._json({"error": "uuid required"}, 400)
+                return
             with _lock:
                 ts = dt.datetime.now(dt.UTC).isoformat()
-                with CORRECTIONS.open("a", newline="") as f:
-                    csv.writer(f).writerow([uid, "", ts, "restore"])
+                atomic_io.append_csv_rows(CORRECTIONS, [[uid, "", ts, "restore"]])
                 corrections.pop(uid, None)
-            self._json({"ok": True, "uuid": uid}); return
+            self._json({"ok": True, "uuid": uid})
+            return
 
         if self.path == "/api/retrain":
             body = self._read_body()
@@ -815,32 +837,38 @@ class Handler(BaseHTTPRequestHandler):
                 cmd.append("--no-regen")
             rc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
             if rc.returncode != 0:
-                self._json({"ok": False, "error": rc.stderr[-1000:]}, 500); return
+                self._json({"ok": False, "error": rc.stderr[-1000:]}, 500)
+                return
             n = reload_state()
-            lines = [l for l in rc.stdout.splitlines() if l.strip()]
-            self._json({"ok": True, "loaded": n, "log": lines[-30:]}); return
+            lines = [line for line in rc.stdout.splitlines() if line.strip()]
+            self._json({"ok": True, "loaded": n, "log": lines[-30:]})
+            return
 
         if self.path == "/api/merge-album":
             body = self._read_body()
             source = body.get("source", "").strip()
             target = body.get("target", "").strip()
             if not source or not target or source == target:
-                self._json({"error": "source and target required and must differ"}, 400); return
+                self._json({"error": "source and target required and must differ"}, 400)
+                return
             data = merge_albums(source, target)
             _undo_stack.append(_merge_entry(data))
             _redo_stack.clear()
             self._json(_with_sheets_error(
                 {"ok": True, "merged": len(data["affected_uuids"]),
-                 "map": _merge_map(source, target)}, data.get("sheets_error"))); return
+                 "map": _merge_map(source, target)}, data.get("sheets_error")))
+            return
 
         if self.path == "/api/rename-album":
             body = self._read_body()
             old_name = body.get("old_name", "").strip()
             new_name = body.get("new_name", "").strip()
             if not old_name or not new_name:
-                self._json({"error": "old_name and new_name required"}, 400); return
+                self._json({"error": "old_name and new_name required"}, 400)
+                return
             if old_name.strip().lower() == new_name.strip().lower():
-                self._json({"ok": True, "renamed": 0}); return
+                self._json({"ok": True, "renamed": 0})
+                return
             # If new_name matches an existing album (case-insensitive), redirect to merge
             existing_lower = {a.lower(): a for a in all_albums()}
             canonical = existing_lower.get(new_name.lower())
@@ -851,7 +879,8 @@ class Handler(BaseHTTPRequestHandler):
                 _redo_stack.clear()
                 self._json(_with_sheets_error(
                     {"ok": True, "action": "merged", "target": canonical,
-                     "merged": len(data["affected_uuids"])}, data.get("sheets_error"))); return
+                     "merged": len(data["affected_uuids"])}, data.get("sheets_error")))
+                return
             # Record undo BEFORE applying the rename
             _undo_stack.append({
                 "type": "rename",
@@ -869,28 +898,35 @@ class Handler(BaseHTTPRequestHandler):
             # Update in-memory state
             with _lock:
                 for uid in list(assigned):
-                    if assigned[uid] in name_map: assigned[uid] = name_map[assigned[uid]]
+                    if assigned[uid] in name_map:
+                        assigned[uid] = name_map[assigned[uid]]
                 for uid in list(corrections):
-                    if corrections[uid] in name_map: corrections[uid] = name_map[corrections[uid]]
+                    if corrections[uid] in name_map:
+                        corrections[uid] = name_map[corrections[uid]]
             # Remove stale HTML files, regenerate all sheets
             for old in name_map:
                 stale = REVIEW / (_safe_fn(old) + ".html")
-                if stale.exists(): stale.unlink()
+                if stale.exists():
+                    stale.unlink()
             sheets_err = _run_sheets()
             self._json(_with_sheets_error(
-                {"ok": True, "renamed": renamed, "map": name_map}, sheets_err)); return
+                {"ok": True, "renamed": renamed, "map": name_map}, sheets_err))
+            return
 
         if self.path == "/api/empty-thrash":
             body = self._read_body()
             if body.get("confirm") != "DELETE":
-                self._json({"error": "confirm=DELETE required"}, 400); return
+                self._json({"error": "confirm=DELETE required"}, 400)
+                return
             thrash_uids = [u for u, v in corrections.items() if v == "Thrash"]
             if not thrash_uids:
-                self._json({"ok": True, "deleted": 0, "message": "Thrash is already empty"}); return
+                self._json({"ok": True, "deleted": 0, "message": "Thrash is already empty"})
+                return
             try:
                 osx_python = config.osxphotos_python()
             except config.ConfigError as e:
-                self._json({"ok": False, "error": str(e)}, 500); return
+                self._json({"ok": False, "error": str(e)}, 500)
+                return
             # photoscript runs in the osxphotos venv, so the helper is a separate script.
             helper = ROOT / "_delete_helper.py"
             helper.write_text(_DELETE_HELPER_SRC)
@@ -903,27 +939,28 @@ class Handler(BaseHTTPRequestHandler):
                     capture_output=True, text=True, timeout=120
                 )
             except (OSError, subprocess.TimeoutExpired) as e:
-                self._json({"ok": False, "error": f"delete helper did not run: {e}"[:500]}, 500); return
+                self._json({"ok": False, "error": f"delete helper did not run: {e}"[:500]}, 500)
+                return
             if rc.returncode != 0:
-                self._json({"ok": False, "error": rc.stderr[:500]}); return
+                self._json({"ok": False, "error": rc.stderr[:500]})
+                return
             # Only what Photos.app really deleted leaves our state; the rest
             # stays in Thrash.
             lines = rc.stdout.splitlines()
-            reported = {l[len("DELETED:"):].strip() for l in lines if l.startswith("DELETED:")}
+            reported = {line[len("DELETED:"):].strip() for line in lines if line.startswith("DELETED:")}
             failed = len(thrash_uids) - len(reported.intersection(thrash_uids))
             thrash_uids = [u for u in thrash_uids if u in reported]
-            message = " ".join(l for l in lines if not l.startswith("DELETED:")).strip()
+            message = " ".join(line for line in lines if not line.startswith("DELETED:")).strip()
             if not thrash_uids:
                 self._json({"ok": False, "error": rc.stderr[:500] or message
-                            or "no photo was deleted"}); return
+                            or "no photo was deleted"})
+                return
             # Write tombstone entries so Thrash doesn't reappear after server restart,
             # then remove from in-memory corrections dict
             with _lock:
                 ts = dt.datetime.now(dt.UTC).isoformat()
-                with CORRECTIONS.open("a", newline="") as f:
-                    w = csv.writer(f)
-                    for u in thrash_uids:
-                        w.writerow([u, "", ts, "emptied"])  # empty new_album = tombstone
+                atomic_io.append_csv_rows(  # empty new_album = tombstone
+                    CORRECTIONS, [[u, "", ts, "emptied"] for u in thrash_uids])
                 for u in thrash_uids:
                     corrections.pop(u, None)
                     path_by_uuid.pop(u, None)
@@ -958,27 +995,26 @@ class Handler(BaseHTTPRequestHandler):
                 inv_fields = ["uuid","original_filename","date","ismissing",
                               "has_local_original","has_local_derivative","derivative_path",
                               "derivative_size_bytes","uti_original","isphoto","ismovie"]
-                with inv_path.open("a", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=inv_fields, extrasaction="ignore")
-                    for r in trashed_inbox_rows:
-                        w.writerow({
-                            "uuid": r["uuid"],
-                            "original_filename": r.get("original_filename", ""),
-                            "date": r.get("date", ""),
-                            "ismissing": "True",
-                            "has_local_original": "False",
-                            "has_local_derivative": "False",
-                            "derivative_path": r.get("derivative_path", ""),
-                            "derivative_size_bytes": "0",
-                            "uti_original": "",
-                            "isphoto": "True",
-                            "ismovie": "False",
-                        })
+                new_rows = [{
+                    "uuid": r["uuid"],
+                    "original_filename": r.get("original_filename", ""),
+                    "date": r.get("date", ""),
+                    "ismissing": "True",
+                    "has_local_original": "False",
+                    "has_local_derivative": "False",
+                    "derivative_path": r.get("derivative_path", ""),
+                    "derivative_size_bytes": "0",
+                    "uti_original": "",
+                    "isphoto": "True",
+                    "ismovie": "False",
+                } for r in trashed_inbox_rows]
+                atomic_io.append_csv_rows(inv_path, [[r[k] for k in inv_fields] for r in new_rows])
             # Regenerate sheets to remove deleted photos from all views
             sheets_err = _run_sheets()
             self._json(_with_sheets_error(
                 {"ok": True, "deleted": len(thrash_uids), "failed": failed,
-                 "message": message}, sheets_err)); return
+                 "message": message}, sheets_err))
+            return
 
         self.send_error(404)
 

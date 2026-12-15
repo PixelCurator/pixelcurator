@@ -45,3 +45,8 @@ test_run_*/
 .DS_Store
 .idea/
 .vscode/
+
+# Lock and staging files of atomic_io
+*.lock
+*.staged
+*.commit

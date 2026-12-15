@@ -338,8 +338,7 @@ def main():
     log.info(f"  {len(assigned)} photos in assignments.csv")
 
     log.info("Loading CLIP embeddings…")
-    emb = np.load(EMB_NPY)
-    uuids_emb = json.loads(EMB_IDX.read_text())
+    emb, uuids_emb = atomic_io.load_pair(EMB_NPY, np.load, EMB_IDX)
     uuid_to_idx = {u: i for i, u in enumerate(uuids_emb)}
     log.info(f"  {emb.shape} embeddings")
 
