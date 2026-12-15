@@ -19,6 +19,7 @@ import fcntl
 import io
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -27,13 +28,23 @@ class MisalignedEmbeddings(RuntimeError):
     """embeddings .npy and uuid index disagree in length."""
 
 
+def _target_mode(path: Path) -> int:
+    """Mode of the file being replaced, or what a plain open() would give."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        return 0o666 & ~umask
+
+
 @contextlib.contextmanager
 def atomic_write(path, mode: str = "wb", **open_kwargs):
     """Yield a file object; on clean exit atomically replace `path` with it.
 
     `mode` is "wb" (default, e.g. np.save) or "w" (pass newline="" etc. via
     open_kwargs for csv writers)."""
-    path = Path(path)
+    path = Path(os.path.realpath(path))  # keep a symlinked file a symlink
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
@@ -41,6 +52,7 @@ def atomic_write(path, mode: str = "wb", **open_kwargs):
             yield f
             f.flush()
             os.fsync(f.fileno())
+        os.chmod(tmp, _target_mode(path))  # mkstemp creates 0600
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -79,6 +91,9 @@ def append_csv_rows(path, rows, header=None) -> None:
 
     `header` is written first if the file is missing or empty."""
     path = Path(path)
+    rows = list(rows)
+    if not rows and (header is None or path.exists()):
+        return
     with locked(path):
         try:
             old = path.read_bytes()
@@ -138,12 +153,29 @@ def write_pair(first, write_first, second, second_text: str) -> None:
     first, second = Path(first), Path(second)
     with locked(first):
         _finish_pair(first, second)
-        with atomic_write(_staged(first)) as f:
-            write_first(f)
-        atomic_write_text(_staged(second), second_text)
-        atomic_write_text(_commit_marker(first), "")
-        _fsync_dir(first.parent)
+        _commit_pair(first, write_first, second, second_text)
+
+
+def update_pair(first, load_first, second, update):
+    """Read, change and replace the pair without letting another writer in.
+
+    `update(first_data, second_data)` returns (write_first, second_text), or
+    None to leave the files alone."""
+    first, second = Path(first), Path(second)
+    with locked(first):
         _finish_pair(first, second)
+        changed = update(load_first(first), json.loads(second.read_text()))
+        if changed:
+            _commit_pair(first, changed[0], second, changed[1])
+
+
+def _commit_pair(first: Path, write_first, second: Path, second_text: str) -> None:
+    with atomic_write(_staged(first)) as f:
+        write_first(f)
+    atomic_write_text(_staged(second), second_text)
+    atomic_write_text(_commit_marker(first), "")
+    _fsync_dir(first.parent)
+    _finish_pair(first, second)
 
 
 def load_pair(first, load_first, second):

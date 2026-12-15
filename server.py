@@ -140,20 +140,29 @@ def find_similar(uid: str, n: int = 20) -> list:
             if uuids_emb[int(j)] != uid and np.isfinite(sims[int(j)])][:n]
 
 
-def apply_correction(uid: str, album: str, source: str = "manual") -> str:
-    """Append one correction row and update the in-memory map; returns the
-    album the uuid had BEFORE this correction (for undo entries).
+def apply_corrections(uids: list, album: str, source: str = "manual") -> list:
+    """Append one correction row per uuid (one file write for the whole batch)
+    and update the in-memory map; returns each uuid's album BEFORE this
+    correction (for undo entries). An empty album is a tombstone.
 
     The prev read happens inside the lock: two concurrent reassigns of the
     same uuid (ThreadingHTTPServer spawns a thread per request) could
     otherwise both read the same prev and produce an undo entry that
     restores a stale album."""
     with _lock:
-        prev = current_album(uid)
-        atomic_io.append_csv_rows(
-            CORRECTIONS, [[uid, album, dt.datetime.now(dt.UTC).isoformat(), source]])
-        corrections[uid] = album
-    return prev
+        prevs = [current_album(u) for u in uids]
+        ts = dt.datetime.now(dt.UTC).isoformat()
+        atomic_io.append_csv_rows(CORRECTIONS, [[u, album, ts, source] for u in uids])
+        for u in uids:
+            if album:
+                corrections[u] = album
+            else:
+                corrections.pop(u, None)
+    return prevs
+
+
+def apply_correction(uid: str, album: str, source: str = "manual") -> str:
+    return apply_corrections([uid], album, source)[0]
 
 
 def _rewrite_csv(path: Path, mutate):
@@ -706,21 +715,17 @@ class Handler(BaseHTTPRequestHandler):
             tag = "undo" if is_undo else "redo"
 
             if action["type"] == "reassign":
-                rev_changes = []
+                # Keep original prev/new semantics so the reverse action (redo
+                # after undo, or undo after redo) applies the right album.
+                rev_changes = [{"uuid": ch["uuid"], "prev": ch["prev"], "new": ch["new"]}
+                               for ch in action["changes"]]
+                # One batch per target album. An empty target (inbox photo with
+                # no prior album) is a tombstone = back to unsorted.
+                targets: dict = {}
                 for ch in action["changes"]:
-                    target_album = ch["prev"] if is_undo else ch["new"]
-                    if target_album:
-                        apply_correction(ch["uuid"], target_album, tag)
-                    else:
-                        # prev was "" (inbox photo, no prior album) → tombstone = back to unsorted
-                        with _lock:
-                            ts = dt.datetime.now(dt.UTC).isoformat()
-                            atomic_io.append_csv_rows(CORRECTIONS, [[ch["uuid"], "", ts, tag]])
-                            corrections.pop(ch["uuid"], None)
-                    # Keep original prev/new semantics so the reverse-action
-                    # (redo after undo, or undo after redo) applies the right album.
-                    # Undo handler uses ch["prev"]; redo handler uses ch["new"].
-                    rev_changes.append({"uuid": ch["uuid"], "prev": ch["prev"], "new": ch["new"]})
+                    targets.setdefault(ch["prev"] if is_undo else ch["new"], []).append(ch["uuid"])
+                for target_album, batch in targets.items():
+                    apply_corrections(batch, target_album or "", tag)
                 dst_stack.append({
                     "type": "reassign",
                     "desc": ("↩ " if is_undo else "↪ ") + action["desc"],
@@ -787,11 +792,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "uuids must be a list of strings"}, 400)
                 return
             src = body.get("source", "manual")
-            changes = []
-            for u in uids:
-                if u in path_by_uuid:
-                    prev = apply_correction(u, album, src)
-                    changes.append({"uuid": u, "prev": prev, "new": album})
+            known = list(dict.fromkeys(u for u in uids if u in path_by_uuid))
+            changes = [{"uuid": u, "prev": prev, "new": album}
+                       for u, prev in zip(known, apply_corrections(known, album, src))]
             if changes and src not in ("undo", "redo"):
                 _undo_stack.append({
                     "type": "reassign",
@@ -979,16 +982,17 @@ class Handler(BaseHTTPRequestHandler):
             thrash_set = set(thrash_uids)
             trashed_inbox_rows: list = []
             if inbox_path.exists():
-                with inbox_path.open() as f:
-                    rdr = csv.DictReader(f)
-                    fields = rdr.fieldnames or []
-                    all_rows = list(rdr)
-                trashed_inbox_rows = [r for r in all_rows if r.get("uuid") in thrash_set]
-                remaining = [r for r in all_rows if r.get("uuid") not in thrash_set]
-                with atomic_io.atomic_write(inbox_path, "w", newline="") as f:
-                    w = csv.DictWriter(f, fieldnames=fields)
-                    w.writeheader()
-                    w.writerows(remaining)
+                with atomic_io.locked(inbox_path):
+                    with inbox_path.open() as f:
+                        rdr = csv.DictReader(f)
+                        fields = rdr.fieldnames or []
+                        all_rows = list(rdr)
+                    trashed_inbox_rows = [r for r in all_rows if r.get("uuid") in thrash_set]
+                    remaining = [r for r in all_rows if r.get("uuid") not in thrash_set]
+                    with atomic_io.atomic_write(inbox_path, "w", newline="") as f:
+                        w = csv.DictWriter(f, fieldnames=fields)
+                        w.writeheader()
+                        w.writerows(remaining)
             # Add trashed inbox photos to inventory.csv so detect never re-finds them
             inv_path = ROOT / "metadata" / "inventory.csv"
             if inv_path.exists() and trashed_inbox_rows:

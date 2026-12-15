@@ -253,7 +253,7 @@ else:
 
 # ---------- Write outputs ----------
 log.info(f"Writing {OUT_CSV}")
-with OUT_CSV.open("w", newline="") as f:
+with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["uuid", "album", "confidence", "source", "cluster_id"])
     for uid in uuids:

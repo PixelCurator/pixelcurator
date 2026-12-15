@@ -3,6 +3,7 @@ import csv
 import json
 import multiprocessing
 import os
+import threading
 
 import numpy as np
 import pytest
@@ -94,3 +95,44 @@ def test_concurrent_processes_lose_no_rows(tmp_path):
         assert p.exitcode == 0
     with path.open(newline="") as f:
         assert len(list(csv.reader(f))) == 120
+
+
+def test_rewrite_keeps_mode_and_symlink(tmp_path):
+    target = tmp_path / "real.csv"
+    atomic_io.append_csv_rows(target, [["a"]])
+    target.chmod(0o640)
+    link = tmp_path / "link.csv"
+    link.symlink_to(target)
+
+    atomic_io.append_csv_rows(link, [["b"]])
+
+    assert link.is_symlink()
+    assert target.read_text().split() == ["a", "b"]
+    assert target.stat().st_mode & 0o777 == 0o640
+
+
+def test_empty_append_does_not_rewrite(tmp_path):
+    path = tmp_path / "c.csv"
+    atomic_io.append_csv_rows(path, [["a"]])
+    before = path.stat().st_ino
+    atomic_io.append_csv_rows(path, [])
+    assert path.stat().st_ino == before
+
+
+def test_update_pair_reads_and_writes_under_one_lock(tmp_path):
+    emb, idx = tmp_path / "e.npy", tmp_path / "e.json"
+    _write(emb, idx, 2)
+
+    def add_one(arr, uuids):
+        grown = np.vstack([arr, arr[:1]])
+        return (lambda f: np.save(f, grown)), json.dumps(uuids + [f"u{len(uuids)}"])
+
+    threads = [threading.Thread(target=atomic_io.update_pair, args=(emb, np.load, idx, add_one))
+               for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    arr, uuids = atomic_io.load_pair(emb, np.load, idx)
+    assert len(arr) == len(uuids) == 10

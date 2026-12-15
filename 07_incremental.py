@@ -322,15 +322,20 @@ def run_process(regen: bool = True):
     # Load existing embeddings + append new ML embeddings (deduped)
     if new_emb_arr is not None:
         log.info("  Appending to embeddings…")
-        old_emb, old_uuids = atomic_io.load_pair(EMB_NPY, np.load, EMB_IDX)
-        _check_aligned(old_emb, old_uuids)
-        combined_emb, combined_uuids, added = append_new_embeddings(
-            old_emb, old_uuids, new_emb_arr, new_uuids)
-        if added:
+        combined_emb = combined_uuids = None
+
+        def append(old_emb, old_uuids):
+            nonlocal combined_emb, combined_uuids
+            _check_aligned(old_emb, old_uuids)
+            combined_emb, combined_uuids, added = append_new_embeddings(
+                old_emb, old_uuids, new_emb_arr, new_uuids)
+            log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
+            if not added:
+                return None
             model_tag.write_tag(EMB_NPY)
-            atomic_io.write_pair(EMB_NPY, lambda f: np.save(f, combined_emb),
-                                 EMB_IDX, json.dumps(combined_uuids))
-        log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
+            return (lambda f: np.save(f, combined_emb)), json.dumps(combined_uuids)
+
+        atomic_io.update_pair(EMB_NPY, np.load, EMB_IDX, append)
     else:
         combined_emb, combined_uuids = atomic_io.load_pair(EMB_NPY, np.load, EMB_IDX)
         _check_aligned(combined_emb, combined_uuids)
@@ -477,18 +482,20 @@ def run_process(regen: bool = True):
 
     # Clear inbox.csv — keep Thrash-corrected rows (they wait for Empty Trash)
     thrash_uuids = {r["uuid"] for r in thrash_rows}
-    if thrash_uuids:
-        remaining = [r for r in inbox_rows if r["uuid"] in thrash_uuids]
-        with atomic_io.atomic_write(INBOX_CSV, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["uuid","original_filename","date",
-                                               "derivative_path","has_local_derivative"])
-            w.writeheader()
-            w.writerows(remaining)
-        log.info(f"  inbox.csv: kept {len(remaining)} trashed photo(s), cleared the rest")
-    else:
-        atomic_io.atomic_write_text(
-            INBOX_CSV, "uuid,original_filename,date,derivative_path,has_local_derivative\n")
-        log.info("  inbox.csv cleared")
+    with atomic_io.locked(INBOX_CSV):
+        if thrash_uuids:
+            with INBOX_CSV.open(newline="") as f:  # re-read: the server may have edited it
+                remaining = [r for r in csv.DictReader(f) if r["uuid"] in thrash_uuids]
+            with atomic_io.atomic_write(INBOX_CSV, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["uuid","original_filename","date",
+                                                   "derivative_path","has_local_derivative"])
+                w.writeheader()
+                w.writerows(remaining)
+            log.info(f"  inbox.csv: kept {len(remaining)} trashed photo(s), cleared the rest")
+        else:
+            atomic_io.atomic_write_text(
+                INBOX_CSV, "uuid,original_filename,date,derivative_path,has_local_derivative\n")
+            log.info("  inbox.csv cleared")
 
     # Regenerate contact sheets (skip in test mode via --no-regen)
     if regen:

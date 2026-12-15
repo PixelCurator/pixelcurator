@@ -322,7 +322,9 @@ log.info("Writing assignments + multi_assignments...")
 primary_counts = Counter()
 membership_counts = Counter()
 
-with OUT_CSV.open("w", newline="") as fpri, MULTI_CSV.open("w", newline="") as fmul:
+with atomic_io.locked(OUT_CSV), \
+        atomic_io.atomic_write(OUT_CSV, "w", newline="") as fpri, \
+        atomic_io.atomic_write(MULTI_CSV, "w", newline="") as fmul:
     wp = csv.writer(fpri)
     wp.writerow(["uuid", "album", "confidence", "source", "cluster_id"])
     wm = csv.writer(fmul)

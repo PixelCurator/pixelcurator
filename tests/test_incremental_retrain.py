@@ -244,3 +244,19 @@ def test_retrain_leaves_emptied_photos_out(tmp_path, monkeypatch):
 
     retrain.write_assignments(Clf(), np.eye(2, dtype=np.float32), ["a", "b"], {})
     assert [line.split(",")[0] for line in out.read_text().splitlines()[1:]] == ["a"]
+
+
+def test_retrain_keeps_rows_another_process_added(tmp_path, monkeypatch):
+    emb, labels = clustered_embeddings(["Garten", "Kochen"], 6)
+    uuids = [f"U{i}" for i in range(len(labels))]
+    clf = fake_trainer(emb, labels, None)
+    assign = tmp_path / "assignments.csv"
+    assign.write_text("uuid,album,confidence,source\nLATE,Garten,0.9,incremental\n")
+    monkeypatch.setattr(retrain, "ASSIGN_CSV", assign)
+    monkeypatch.setattr(retrain, "CORRECTIONS_CSV", tmp_path / "corrections.csv")
+
+    retrain.write_assignments(clf, emb, uuids, {}, dry_run=False)
+
+    with assign.open() as f:
+        rows = {r["uuid"]: r["album"] for r in csv.DictReader(f)}
+    assert rows["LATE"] == "Garten" and len(rows) == len(uuids) + 1
