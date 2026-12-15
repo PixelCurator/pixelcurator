@@ -30,6 +30,7 @@ import config
 import corrections_log
 import model_tag
 import nsfw_labels
+import persons
 
 ROOT = config.pixel_root()
 INV_CSV = ROOT / "metadata" / "inventory.csv"
@@ -112,7 +113,7 @@ def _load_index_uuids() -> list:
 
 _DETECT_HELPER_SRC = r'''#!/usr/bin/env python3
 """Scan Photos.app for UUIDs not yet in inventory.csv. Writes inbox.csv."""
-import csv, sys
+import csv, json, sys
 from pathlib import Path
 import osxphotos
 
@@ -135,12 +136,14 @@ print(f"Total photos in library: {total}", flush=True)
 
 FIELDS = ["uuid", "original_filename", "date", "derivative_path", "has_local_derivative"]
 new_photos = []
+found_persons = {}
 for idx, p in enumerate(all_photos):
     if p.uuid in known:
         continue
     path = p.path
     if not path:
         continue
+    found_persons[p.uuid] = p.persons
     new_photos.append({
         "uuid": p.uuid,
         "original_filename": p.original_filename or "",
@@ -156,6 +159,8 @@ with out.open("w", newline="") as f:
     w = csv.DictWriter(f, fieldnames=FIELDS)
     w.writeheader()
     w.writerows(new_photos)
+
+(root / "metadata" / "inbox_persons.json").write_text(json.dumps(found_persons))
 
 print(f"RESULT:{len(new_photos)}")
 '''
@@ -191,6 +196,11 @@ def run_detect():
     if proc.returncode != 0:
         log.error(f"Detection helper failed (exit {proc.returncode})")
         sys.exit(proc.returncode)
+    found = ROOT / "metadata" / "inbox_persons.json"
+    if found.exists():
+        persons.save(ROOT / "metadata" / persons.FILE_NAME,
+                     json.loads(found.read_text(encoding="utf-8")), merge=True)
+        found.unlink()
     log.info(f"=== Detect complete: {count} new photos written to inbox.csv ===")
     return count
 
@@ -222,6 +232,42 @@ def score_nsfw(rows, detector):
     atomic_io.append_csv_rows(NSFW_CSV, scored, header=[
         "uuid", "nsfw_label", "nsfw_confidence", "explicit_max", "nude_max", "detected"])
     return overrides
+
+
+def _stage_embedding(clip_model):
+    model, open_clip, device = clip_model
+    import torch
+
+    tokens = open_clip.get_tokenizer(model_tag.MODEL_NAME)(persons.STAGE_PROMPTS).to(device)
+    with torch.no_grad():
+        feats = model.encode_text(tokens)
+        feats = feats / feats.norm(dim=-1, keepdim=True)
+    mean = feats.mean(0).cpu().numpy().astype(np.float32)
+    return mean / (np.linalg.norm(mean) + 1e-9)
+
+
+def _person_albums(uuids, emb, uuid_to_idx, clip_model):
+    """uuid -> (album, source, confidence) for photos with a matching person.
+
+    Without a loaded model (nothing new to embed) the concert-stage rule is
+    skipped; a band member on the photo still counts."""
+    named = persons.load(ROOT / "metadata" / persons.FILE_NAME)
+    with_names = [u for u in uuids if u in named]
+    if not with_names:
+        return {}
+    person_config = persons.load_config(ROOT / "metadata" / persons.CONFIG_NAME, log)
+    owner = person_config[0]
+    stage = None
+    if clip_model and any(owner in named[u] for u in with_names):
+        stage = _stage_embedding(clip_model)
+    found = {}
+    for u in with_names:
+        vec = emb[uuid_to_idx[u]]
+        sim = float(vec @ stage / (np.linalg.norm(vec) + 1e-9)) if stage is not None else 0.0
+        album = persons.primary(named[u], person_config, sim)
+        if album:
+            found[u] = album
+    return found
 
 
 # ── process (embed + classify) ────────────────────────────────────────────────
@@ -268,6 +314,7 @@ def run_process(regen: bool = True):
         return
 
     # Load CLIP model + embed
+    clip_model = None
     new_emb_arr = None
     new_uuids: list = []
     if todo:
@@ -295,6 +342,7 @@ def run_process(regen: bool = True):
             model_tag.MODEL_NAME, pretrained=model_tag.PRETRAINED
         )
         model = model.to(device).eval()
+        clip_model = (model, open_clip, device)
         log.info("  CLIP ready")
 
         BATCH = 64
@@ -453,8 +501,10 @@ def run_process(regen: bool = True):
     atomic_io.append_csv_rows(
         INV_CSV, [[r.get(k, "") for k in inv_fields] for r in all_inv_rows])
 
-    # NSFW wins over the CLIP topic, as in 06_taxonomy.py. Manually sorted
-    # photos keep the user's album.
+    # NSFW wins over a person album, which wins over the CLIP topic, as in
+    # 06_taxonomy.py. Manually sorted photos keep the user's album.
+    person_albums = _person_albums([u for u in new_uuids if u not in asg_known],
+                                   combined_emb, uuid_to_idx, clip_model)
     overrides = {}
     to_score = [r for r in ml_inv_rows if r["uuid"] not in asg_known]
     needs_score = bool(to_score)
@@ -490,6 +540,8 @@ def run_process(regen: bool = True):
         else:
             album = "Diverses"
         source = "incremental"
+        if uid in person_albums:
+            album, source, conf = person_albums[uid]
         if uid in overrides:
             (album, conf), source = overrides[uid], "nsfw"
         new_rows.append([uid, album, f"{conf:.4f}", source])
