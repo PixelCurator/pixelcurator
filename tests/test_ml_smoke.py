@@ -369,3 +369,59 @@ def test_01_embed_hard_fails_on_mismatched_space_tag(tmp_path):
     third = run()
     assert third.returncode != 0, "missing sidecar must not be silently adopted"
     assert emb_path.read_bytes() == emb_before
+
+
+# ── 7. Incremental path: a sorted inbox photo is embedded with the real stack ──
+
+def test_07_incremental_embeds_a_sorted_inbox_photo(tmp_path):
+    """07_incremental.py loads CLIP and NudeNet itself, so it needs its own
+    real run: one manually sorted inbox photo, appended to a space that
+    01_embed.py created."""
+    import json
+
+    root = tmp_path / "pixel-root"
+    meta = root / "metadata"
+    photos = root / "photos"
+    meta.mkdir(parents=True)
+    photos.mkdir()
+
+    def photo(name, color):
+        p = photos / f"{name}.jpg"
+        PIL_Image.new("RGB", (320, 240), color).save(p, "JPEG")
+        return p
+
+    old = photo("OLD", (10, 120, 200))
+    new = photo("NEW", (200, 120, 10))
+    with (meta / "inventory.csv").open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["uuid", "original_filename", "date", "ismissing",
+                    "has_local_original", "has_local_derivative",
+                    "derivative_path", "derivative_size_bytes",
+                    "uti_original", "isphoto", "ismovie"])
+        w.writerow(["OLD", old.name, "2024-01-01", "False", "False", "True",
+                    str(old), "1000", "public.jpeg", "True", "False"])
+    with (meta / "inbox.csv").open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["uuid", "original_filename", "date",
+                    "derivative_path", "has_local_derivative"])
+        w.writerow(["NEW", new.name, "2024-01-02", str(new), "True"])
+    (meta / "assignments.csv").write_text("uuid,album,confidence,source\n")
+    (meta / "corrections.csv").write_text(
+        "uuid,new_album,timestamp,source\nNEW,Garten,t,manual\n")
+
+    env = os.environ.copy()
+    env["PIXEL_ROOT"] = str(root)
+    for args in (["01_embed.py"], ["07_incremental.py", "--process", "--no-regen"]):
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / args[0]), *args[1:]],
+            env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, f"{args[0]}:\n{result.stdout}\n{result.stderr}"
+
+    idx = json.loads((root / "embeddings" / "clip_vitb32_uuids.json").read_text())
+    assert idx == ["OLD", "NEW"]
+    assert np.load(root / "embeddings" / "clip_vitb32.npy").shape == (2, 512)
+    with (meta / "assignments.csv").open() as f:
+        assert [(r["uuid"], r["album"]) for r in csv.DictReader(f)] == [("NEW", "Garten")]
+    with (meta / "nsfw_scores.csv").open() as f:
+        assert [(r["uuid"], r["nsfw_label"]) for r in csv.DictReader(f)] == [("NEW", "safe")]
