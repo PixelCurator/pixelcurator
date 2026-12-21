@@ -17,7 +17,7 @@ The review UI's "empty Thrash" action moves the photos in `Thrash` to Photos.app
 
 Assignments with confidence of at least 0.80 go to the album, 0.50 to 0.80 to `<album>-unsure`, and the rest to `Diverses`.
 
-Person-based albums read `metadata/persons_per_photo.json` (`{"<uuid>": ["<name>", …]}`). No script here writes that file; without it, those albums stay empty.
+Person-based albums use the names you gave faces in Photos.app. `inventory.py` writes them to `metadata/persons_per_photo.json` (`{"<uuid>": ["<name>", …]}`), and `07_incremental.py --detect` adds new photos. Both read them through [osxphotos](https://github.com/RhetTbull/osxphotos). Run `inventory.py` again after naming more faces.
 
 Before running `06_taxonomy.py`, copy `metadata/persons_config.example.json` to `$PIXEL_ROOT/metadata/persons_config.json` and enter your own name, band members and pets, spelled as Photos.app names them.
 

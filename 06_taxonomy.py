@@ -30,7 +30,6 @@ Output:
   metadata/cluster_meta.json       — empty (no clusters in new taxonomy)
 """
 import csv
-import json
 import logging
 import sys
 import time
@@ -44,16 +43,17 @@ import atomic_io
 import config
 import model_tag
 import nsfw_labels
+import persons as persons_rules
 
 ROOT = config.pixel_root()
 EMB_PATH = ROOT / "embeddings" / "clip_vitb32.npy"
 IDX_PATH = ROOT / "embeddings" / "clip_vitb32_uuids.json"
 NSFW_CSV = ROOT / "metadata" / "nsfw_scores.csv"
-PERSONS_JSON = ROOT / "metadata" / "persons_per_photo.json"
+PERSONS_JSON = ROOT / "metadata" / persons_rules.FILE_NAME
 OUT_CSV = ROOT / "metadata" / "assignments.csv"
 MULTI_CSV = ROOT / "metadata" / "multi_assignments.csv"
 CLUSTER_META = ROOT / "metadata" / "cluster_meta.json"
-PERSONS_CONFIG = ROOT / "metadata" / "persons_config.json"
+PERSONS_CONFIG = ROOT / "metadata" / persons_rules.CONFIG_NAME
 LOG_PATH = ROOT / "logs" / "06_taxonomy.log"
 
 CONF_MAIN = 0.80
@@ -67,32 +67,19 @@ logging.basicConfig(
 )
 log = logging.getLogger("taxonomy")
 
-def load_persons_config(path, log):
-    """Return (owner_name, band_members, pets); all empty if the file is absent."""
-    if not path.exists():
-        log.warning(
-            "%s not found: no owner, band or pet albums; every named person "
-            "counts as Family & Friends. Copy metadata/persons_config.example.json "
-            "to create it.", path)
-        return "", set(), set()
-    cfg = json.loads(path.read_text(encoding="utf-8"))
-    return cfg.get("owner_name", ""), set(cfg.get("band_members", [])), set(cfg.get("pets", []))
-
-
 # People classification
-YVES, COVEN_CALL_BAND, PETS = load_persons_config(PERSONS_CONFIG, log)
+person_config = persons_rules.load_config(PERSONS_CONFIG, log)
+PETS = person_config[2]
 
 # ---------- Load data ----------
 log.info("Loading embeddings + persons...")
 emb, uuids = atomic_io.load_pair(EMB_PATH, np.load, IDX_PATH)
 emb = emb.astype(np.float32)
 emb = emb / (np.linalg.norm(emb, axis=1, keepdims=True) + 1e-9)
-# Optional: {uuid: [person names]}. Nothing in this repo writes it.
-if PERSONS_JSON.exists():
-    persons_map = json.loads(PERSONS_JSON.read_text())
-else:
-    log.warning("%s not found: skipping person-based albums", PERSONS_JSON)
-    persons_map = {}
+# {uuid: [person names]}, written by inventory.py and 07_incremental.py.
+if not PERSONS_JSON.exists():
+    log.warning("%s not found: run inventory.py; skipping person-based albums", PERSONS_JSON)
+persons_map = persons_rules.load(PERSONS_JSON)
 
 nsfw = {}
 with NSFW_CSV.open() as f:
@@ -206,12 +193,7 @@ with torch.no_grad():
     dist_emb = dist_feats.cpu().numpy().astype(np.float32)
 
     # Coven Call stage prompt
-    stage_prompts = [
-        "a photo of a person performing on a concert stage with lights",
-        "a photo of someone singing or playing guitar on stage",
-        "a band member performing live at a concert",
-    ]
-    stage_toks = tokenizer(stage_prompts).to(device)
+    stage_toks = tokenizer(persons_rules.STAGE_PROMPTS).to(device)
     stage_feats = model.encode_text(stage_toks)
     stage_feats = stage_feats / stage_feats.norm(dim=-1, keepdim=True)
     stage_emb = stage_feats.mean(0).cpu().numpy().astype(np.float32)
@@ -246,28 +228,10 @@ log.info("Building assignments...")
 memberships = defaultdict(list)  # uuid -> list of (album, source, confidence)
 
 for i, uid in enumerate(uuids):
-    persons = persons_map.get(uid, [])
-    persons_set = set(persons)
     nlabel, nconf = nsfw.get(uid, ("safe", 0.0))
 
-    # Person-based memberships
-    has_yves = YVES in persons_set
-    band_members_present = persons_set & COVEN_CALL_BAND
-    pets_present = persons_set & PETS
-    other_named = persons_set - {YVES} - COVEN_CALL_BAND - PETS
-
-    if has_yves:
-        memberships[uid].append(("Yves", "face", 1.0))
-
-    # Coven Call: Yves + band, OR Yves + stage CLIP (sim > 0.22)
-    if has_yves and (band_members_present or stage_sim[i] > 0.22):
-        memberships[uid].append(("Coven Call", "face+context", float(stage_sim[i]) if not band_members_present else 1.0))
-
-    for pet in pets_present:
-        memberships[uid].append((pet, "face", 1.0))
-
-    if other_named:
-        memberships[uid].append(("Family & Friends", "face", 1.0))
+    memberships[uid].extend(
+        persons_rules.albums(persons_map.get(uid, []), person_config, stage_sim[i]))
 
     # NSFW
     nsfw_album = nsfw_labels.album_for(nlabel, nconf, CONF_MAIN, CONF_UNSURE)
