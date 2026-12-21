@@ -5,6 +5,7 @@ import os
 
 import osxphotos
 
+import atomic_io
 import config
 
 OUT_CSV = config.pixel_root() / "metadata" / "inventory.csv"
@@ -25,7 +26,7 @@ stats = {
     "no_local_anything": 0,
 }
 
-with OUT_CSV.open("w", newline="") as f:
+with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="") as f:
     w = csv.writer(f)
     w.writerow([
         "uuid", "original_filename", "date", "ismissing",

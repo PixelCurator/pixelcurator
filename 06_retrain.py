@@ -297,11 +297,17 @@ def write_assignments(clf, emb, uuids_emb, corrections, dry_run=False):
     backup = rotate_backup(ASSIGN_CSV)
     log.info(f"  Backup → {backup.name}")
 
-    with atomic_io.atomic_write(ASSIGN_CSV, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["uuid", "album", "confidence", "source"])
-        for row in rows:
-            w.writerow(row)
+    with atomic_io.locked(ASSIGN_CSV):
+        known = {row[0] for row in rows} | set(uuids_emb) | set(corrections) | gone
+        if ASSIGN_CSV.exists():
+            with ASSIGN_CSV.open(newline="") as f:
+                rows += [(r["uuid"], r["album"], r["confidence"], r["source"])
+                         for r in csv.DictReader(f) if r["uuid"] not in known]
+        with atomic_io.atomic_write(ASSIGN_CSV, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["uuid", "album", "confidence", "source"])
+            for row in rows:
+                w.writerow(row)
 
     log.info(f"  Wrote {ASSIGN_CSV}")
     return stats
@@ -338,8 +344,7 @@ def main():
     log.info(f"  {len(assigned)} photos in assignments.csv")
 
     log.info("Loading CLIP embeddings…")
-    emb = np.load(EMB_NPY)
-    uuids_emb = json.loads(EMB_IDX.read_text())
+    emb, uuids_emb = atomic_io.load_pair(EMB_NPY, np.load, EMB_IDX)
     uuid_to_idx = {u: i for i, u in enumerate(uuids_emb)}
     log.info(f"  {emb.shape} embeddings")
 

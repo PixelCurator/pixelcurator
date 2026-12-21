@@ -83,9 +83,8 @@ done_uuids = set()
 existing_emb = None
 existing_idx = []
 if EMB_PATH.exists() and IDX_PATH.exists():
-    existing_idx = json.loads(IDX_PATH.read_text())
+    existing_emb, existing_idx = atomic_io.load_pair(EMB_PATH, np.load, IDX_PATH)
     done_uuids = set(existing_idx)
-    existing_emb = np.load(EMB_PATH)
     try:
         atomic_io.check_index_aligned(len(existing_emb), len(existing_idx), str(EMB_PATH))
     except atomic_io.MisalignedEmbeddings as e:
@@ -125,10 +124,9 @@ def persist():
     if not collected_emb:
         return
     arr = np.concatenate(collected_emb, axis=0)
-    with atomic_io.atomic_write(EMB_PATH) as f:
-        np.save(f, arr)
-    atomic_io.atomic_write_text(IDX_PATH, json.dumps(collected_uuids))
-    model_tag.write_tag(EMB_PATH)
+    model_tag.write_tag(EMB_PATH)  # first, so a committed pair is never untagged
+    atomic_io.write_pair(EMB_PATH, lambda f: np.save(f, arr),
+                         IDX_PATH, json.dumps(collected_uuids))
 
 
 def decode_one(row):

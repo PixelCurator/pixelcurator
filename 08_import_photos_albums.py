@@ -23,6 +23,7 @@ import logging
 import subprocess
 import sys
 
+import atomic_io
 import config
 import corrections_log
 
@@ -249,10 +250,8 @@ def run_import(dump: dict, dry_run: bool, skip_new: bool) -> dict:
         return stats
 
     ts = dt.datetime.now(dt.UTC).isoformat()
-    with CORRECTIONS_CSV.open("a", newline="") as f:
-        w = csv.writer(f)
-        for uuid, album in to_write:
-            w.writerow([uuid, album, ts, "photos_app"])
+    atomic_io.append_csv_rows(
+        CORRECTIONS_CSV, [[uuid, album, ts, "photos_app"] for uuid, album in to_write])
     log.info("Wrote %d corrections to %s", len(to_write), CORRECTIONS_CSV)
     log.info("=== Import complete ===")
     return stats

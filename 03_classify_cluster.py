@@ -24,6 +24,7 @@ import numpy as np
 import torch
 import open_clip
 
+import atomic_io
 import config
 import model_tag
 from sklearn.cluster import MiniBatchKMeans
@@ -51,8 +52,8 @@ log = logging.getLogger("classify")
 
 # ---------- Load embeddings ----------
 log.info("Loading CLIP embeddings...")
-emb = np.load(EMB_PATH).astype(np.float32)
-uuids = json.loads(IDX_PATH.read_text())
+emb, uuids = atomic_io.load_pair(EMB_PATH, np.load, IDX_PATH)
+emb = emb.astype(np.float32)
 log.info(f"  embeddings: {emb.shape}  uuids: {len(uuids)}")
 assert emb.shape[0] == len(uuids)
 
@@ -252,7 +253,7 @@ else:
 
 # ---------- Write outputs ----------
 log.info(f"Writing {OUT_CSV}")
-with OUT_CSV.open("w", newline="") as f:
+with atomic_io.locked(OUT_CSV), atomic_io.atomic_write(OUT_CSV, "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["uuid", "album", "confidence", "source", "cluster_id"])
     for uid in uuids:

@@ -104,7 +104,7 @@ def append_new_embeddings(old_emb, old_uuids, new_emb, new_uuids):
 def _load_index_uuids() -> list:
     if not EMB_IDX.exists():
         return []
-    return json.loads(EMB_IDX.read_text())
+    return atomic_io.load_pair(EMB_NPY, lambda _: None, EMB_IDX)[1]
 
 
 # ── detect helper (runs in osxphotos venv) ────────────────────────────────────
@@ -200,29 +200,26 @@ def score_nsfw(rows, detector):
     Returns uuid -> NSFW album for the photos whose score overrides the topic.
     A photo that cannot be scored is recorded as "error" and keeps its topic.
     """
-    new_file = not NSFW_CSV.exists()
     overrides = {}
-    with NSFW_CSV.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new_file:
-            w.writerow(["uuid", "nsfw_label", "nsfw_confidence",
-                        "explicit_max", "nude_max", "detected"])
-        for r in rows:
-            try:
-                detections = detector.detect(r["derivative_path"])
-            except Exception as e:
-                log.warning(f"  NSFW scoring failed for {r['uuid'][:8]}: {e}")
-                w.writerow([r["uuid"], "error", "0", "0", "0", str(e)[:80]])
-                continue
-            label, conf, explicit, nude = nsfw_labels.classify(detections)
-            detected = ",".join(
-                f"{d.get('class', '')}:{float(d.get('score', 0.0)):.2f}"
-                for d in detections if float(d.get("score", 0.0)) >= 0.3)
-            w.writerow([r["uuid"], label, f"{conf:.4f}", f"{explicit:.4f}",
-                        f"{nude:.4f}", detected])
-            album = nsfw_labels.album_for(label, conf, CONF_MAIN, CONF_UNSURE)
-            if album:
-                overrides[r["uuid"]] = (album, conf)
+    scored = []
+    for r in rows:
+        try:
+            detections = detector.detect(r["derivative_path"])
+        except Exception as e:
+            log.warning(f"  NSFW scoring failed for {r['uuid'][:8]}: {e}")
+            scored.append([r["uuid"], "error", "0", "0", "0", str(e)[:80]])
+            continue
+        label, conf, explicit, nude = nsfw_labels.classify(detections)
+        detected = ",".join(
+            f"{d.get('class', '')}:{float(d.get('score', 0.0)):.2f}"
+            for d in detections if float(d.get("score", 0.0)) >= 0.3)
+        scored.append([r["uuid"], label, f"{conf:.4f}", f"{explicit:.4f}",
+                    f"{nude:.4f}", detected])
+        album = nsfw_labels.album_for(label, conf, CONF_MAIN, CONF_UNSURE)
+        if album:
+            overrides[r["uuid"]] = (album, conf)
+    atomic_io.append_csv_rows(NSFW_CSV, scored, header=[
+        "uuid", "nsfw_label", "nsfw_confidence", "explicit_max", "nude_max", "detected"])
     return overrides
 
 
@@ -325,20 +322,22 @@ def run_process(regen: bool = True):
     # Load existing embeddings + append new ML embeddings (deduped)
     if new_emb_arr is not None:
         log.info("  Appending to embeddings…")
-        old_emb = np.load(EMB_NPY)
-        old_uuids = json.loads(EMB_IDX.read_text())
-        _check_aligned(old_emb, old_uuids)
-        combined_emb, combined_uuids, added = append_new_embeddings(
-            old_emb, old_uuids, new_emb_arr, new_uuids)
-        if added:
-            with atomic_io.atomic_write(EMB_NPY) as f:
-                np.save(f, combined_emb)
-            atomic_io.atomic_write_text(EMB_IDX, json.dumps(combined_uuids))
+        combined_emb = combined_uuids = None
+
+        def append(old_emb, old_uuids):
+            nonlocal combined_emb, combined_uuids
+            _check_aligned(old_emb, old_uuids)
+            combined_emb, combined_uuids, added = append_new_embeddings(
+                old_emb, old_uuids, new_emb_arr, new_uuids)
+            log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
+            if not added:
+                return None
             model_tag.write_tag(EMB_NPY)
-        log.info(f"  Embeddings: {len(old_uuids)} → {len(combined_uuids)}")
+            return (lambda f: np.save(f, combined_emb)), json.dumps(combined_uuids)
+
+        atomic_io.update_pair(EMB_NPY, np.load, EMB_IDX, append)
     else:
-        combined_emb = np.load(EMB_NPY)
-        combined_uuids = json.loads(EMB_IDX.read_text())
+        combined_emb, combined_uuids = atomic_io.load_pair(EMB_NPY, np.load, EMB_IDX)
         _check_aligned(combined_emb, combined_uuids)
 
     # Photos to classify: freshly embedded + recovered (already embedded) ones.
@@ -432,16 +431,15 @@ def run_process(regen: bool = True):
     inv_fields = ["uuid", "original_filename", "date", "ismissing",
                   "has_local_original", "has_local_derivative", "derivative_path",
                   "derivative_size_bytes", "uti_original", "isphoto", "ismovie"]
-    with INV_CSV.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=inv_fields, extrasaction="ignore")
-        for r in all_inv_rows:
-            r.setdefault("ismissing", "False")
-            r.setdefault("has_local_original", "False")
-            r.setdefault("derivative_size_bytes", "0")
-            r.setdefault("uti_original", "")
-            r.setdefault("isphoto", "True")
-            r.setdefault("ismovie", "False")
-            w.writerow(r)
+    for r in all_inv_rows:
+        r.setdefault("ismissing", "False")
+        r.setdefault("has_local_original", "False")
+        r.setdefault("derivative_size_bytes", "0")
+        r.setdefault("uti_original", "")
+        r.setdefault("isphoto", "True")
+        r.setdefault("ismovie", "False")
+    atomic_io.append_csv_rows(
+        INV_CSV, [[r.get(k, "") for k in inv_fields] for r in all_inv_rows])
 
     # NSFW wins over the CLIP topic, as in 06_taxonomy.py. Manually sorted
     # photos keep the user's album.
@@ -456,48 +454,48 @@ def run_process(regen: bool = True):
         log.info(f"  NSFW-scoring {len(to_score)} photos…")
         overrides = score_nsfw(to_score, NudeDetector())
 
-    added = 0
-    with ASSIGN_CSV.open("a", newline="") as f:
-        w = csv.writer(f)
-        # Manually sorted: commit with their chosen album, conf=1.0
-        for r in manual_rows:
-            if r["uuid"] in asg_known:
-                continue
-            album = manual_album[r["uuid"]]
-            w.writerow([r["uuid"], album, "1.0000", "manual_inbox"])
-            added += 1
-        # ML-classified:
-        for uid, pred, conf in zip(new_uuids, preds, confs):
-            if uid in asg_known:
-                continue
-            if conf >= CONF_MAIN:
-                album = pred
-            elif conf >= CONF_UNSURE:
-                album = f"{pred}-unsure"
-            else:
-                album = "Diverses"
-            source = "incremental"
-            if uid in overrides:
-                (album, conf), source = overrides[uid], "nsfw"
-            w.writerow([uid, album, f"{conf:.4f}", source])
-            added += 1
+    new_rows = []
+    # Manually sorted: commit with their chosen album, conf=1.0
+    for r in manual_rows:
+        if r["uuid"] in asg_known:
+            continue
+        album = manual_album[r["uuid"]]
+        new_rows.append([r["uuid"], album, "1.0000", "manual_inbox"])
+    # ML-classified:
+    for uid, pred, conf in zip(new_uuids, preds, confs):
+        if uid in asg_known:
+            continue
+        if conf >= CONF_MAIN:
+            album = pred
+        elif conf >= CONF_UNSURE:
+            album = f"{pred}-unsure"
+        else:
+            album = "Diverses"
+        source = "incremental"
+        if uid in overrides:
+            (album, conf), source = overrides[uid], "nsfw"
+        new_rows.append([uid, album, f"{conf:.4f}", source])
+    atomic_io.append_csv_rows(ASSIGN_CSV, new_rows)
+    added = len(new_rows)
 
     log.info(f"  Appended {added} photos to assignments.csv")
 
     # Clear inbox.csv — keep Thrash-corrected rows (they wait for Empty Trash)
     thrash_uuids = {r["uuid"] for r in thrash_rows}
-    if thrash_uuids:
-        remaining = [r for r in inbox_rows if r["uuid"] in thrash_uuids]
-        with atomic_io.atomic_write(INBOX_CSV, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=["uuid","original_filename","date",
-                                               "derivative_path","has_local_derivative"])
-            w.writeheader()
-            w.writerows(remaining)
-        log.info(f"  inbox.csv: kept {len(remaining)} trashed photo(s), cleared the rest")
-    else:
-        atomic_io.atomic_write_text(
-            INBOX_CSV, "uuid,original_filename,date,derivative_path,has_local_derivative\n")
-        log.info("  inbox.csv cleared")
+    with atomic_io.locked(INBOX_CSV):
+        if thrash_uuids:
+            with INBOX_CSV.open(newline="") as f:  # re-read: the server may have edited it
+                remaining = [r for r in csv.DictReader(f) if r["uuid"] in thrash_uuids]
+            with atomic_io.atomic_write(INBOX_CSV, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["uuid","original_filename","date",
+                                                   "derivative_path","has_local_derivative"])
+                w.writeheader()
+                w.writerows(remaining)
+            log.info(f"  inbox.csv: kept {len(remaining)} trashed photo(s), cleared the rest")
+        else:
+            atomic_io.atomic_write_text(
+                INBOX_CSV, "uuid,original_filename,date,derivative_path,has_local_derivative\n")
+            log.info("  inbox.csv cleared")
 
     # Regenerate contact sheets (skip in test mode via --no-regen)
     if regen:
